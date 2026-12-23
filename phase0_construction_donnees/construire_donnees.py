@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Phase 0 : construit un jeu de données de parapharmacie réaliste.
 
+Les réglages sont dans configuration.toml, à la racine du dépôt (nombre de pharmacies, de produits, historique, têtes de gondole,
+vitrines, ruptures, processus). Une option de la ligne de commande remplace la valeur du fichier.
+
 Exemples :
     python phase0_construction_donnees/construire_donnees.py --sortie data/brut
+    python phase0_construction_donnees/construire_donnees.py --sortie data/brut --config ma_configuration.toml
     python phase0_construction_donnees/construire_donnees.py --sortie data/essai --pharmacies 3
     python phase0_construction_donnees/construire_donnees.py --sortie data/brut --remplacer
     python phase0_construction_donnees/construire_donnees.py --sortie data/brut_300 --pharmacies 300 --processus 8
@@ -16,6 +20,7 @@ Sécurité :
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import shutil
 import sys
@@ -24,12 +29,40 @@ from pathlib import Path
 # Le dossier du script est ajouté au chemin pour trouver le paquet « construction ».
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from construction.configuration import FICHIER_CONFIGURATION_PAR_DEFAUT, lire_configuration  # noqa: E402
 from construction.ecriture import SOUS_DOSSIERS_AUTORISES  # noqa: E402
 from construction.erreurs import FICHIER_JOURNAL, injecter_erreurs  # noqa: E402
 from construction.orchestration import NOMBRE_PROCESSUS_MAXIMUM, construire_jeu_de_donnees  # noqa: E402
 from construction.parametres import Parametres  # noqa: E402
 
 FICHIER_TEMOIN = "JEU_CONSTRUIT_PAR_PHASE0.txt"
+
+# Taille des CSV mesurée : environ 28 octets par produit référencé et par jour, pour chaque pharmacie.
+OCTETS_PAR_PRODUIT_ET_PAR_JOUR = 28
+# On garde 20 % de marge, et 1 Go libre en plus pour le système.
+MARGE_ESPACE_DISQUE = 1.2
+ESPACE_A_LAISSER_LIBRE_OCTETS = 1024 ** 3
+# L'injection d'erreurs charge des mois entiers en mémoire : on la limite aux jeux moyens.
+NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS = 300
+
+
+def estimer_taille_du_jeu(parametres: Parametres) -> int:
+    """Taille approximative des CSV produits, en octets."""
+    nombre_pharmacies = parametres.nombre_pharmacies + (1 if parametres.avec_pharmacie_test else 0)
+    return int(nombre_pharmacies * parametres.nombre_produits_par_pharmacie * parametres.nombre_jours
+               * OCTETS_PAR_PRODUIT_ET_PAR_JOUR)
+
+
+def verifier_espace_disque(dossier_sortie: Path, parametres: Parametres) -> None:
+    """Refuse de commencer si le disque n'a pas assez de place pour le jeu estimé."""
+    dossier_existant = dossier_sortie.resolve()
+    while not dossier_existant.exists():
+        dossier_existant = dossier_existant.parent
+    espace_libre = shutil.disk_usage(dossier_existant).free
+    espace_necessaire = int(estimer_taille_du_jeu(parametres) * MARGE_ESPACE_DISQUE) + ESPACE_A_LAISSER_LIBRE_OCTETS
+    if espace_libre < espace_necessaire:
+        raise SystemExit(f"Refus : il faut environ {espace_necessaire / 1024 ** 3:.1f} Go libres, "
+                         f"le disque n'en a que {espace_libre / 1024 ** 3:.1f}.")
 
 
 def preparer_dossier_sortie(dossier_sortie: Path, remplacer: bool) -> None:
@@ -58,38 +91,65 @@ def preparer_dossier_sortie(dossier_sortie: Path, remplacer: bool) -> None:
 def lire_arguments(arguments: list[str] | None) -> argparse.Namespace:
     lecteur = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     lecteur.add_argument("--sortie", type=Path, required=True, help="dossier de sortie (créé si besoin)")
-    lecteur.add_argument("--pharmacies", type=int, default=20, help="nombre de pharmacies, hors pharmacie test")
-    lecteur.add_argument("--produits", type=int, default=2000, help="taille du catalogue")
-    lecteur.add_argument("--assortiment", type=int, default=1500, help="produits référencés par pharmacie")
-    lecteur.add_argument("--debut", type=dt.date.fromisoformat, default=dt.date(2024, 12, 1), help="AAAA-MM-JJ")
-    lecteur.add_argument("--fin", type=dt.date.fromisoformat, default=dt.date(2026, 11, 30), help="AAAA-MM-JJ")
-    lecteur.add_argument("--graine", type=int, default=42, help="même graine = mêmes fichiers")
+    lecteur.add_argument("--config", type=Path, default=FICHIER_CONFIGURATION_PAR_DEFAUT,
+                         help="fichier de configuration (défaut : configuration.toml à la racine du dépôt)")
+    # Les options suivantes remplacent la valeur du fichier de configuration quand elles sont données.
+    lecteur.add_argument("--pharmacies", type=int, help="nombre de pharmacies, hors pharmacie test (2000 au plus)")
+    lecteur.add_argument("--produits", type=int, help="taille du catalogue (50000 au plus)")
+    lecteur.add_argument("--assortiment", type=int, help="produits référencés par pharmacie")
+    lecteur.add_argument("--debut", type=dt.date.fromisoformat, help="AAAA-MM-JJ (remplace la durée d'historique)")
+    lecteur.add_argument("--fin", type=dt.date.fromisoformat, help="AAAA-MM-JJ")
+    lecteur.add_argument("--graine", type=int, help="même graine = mêmes fichiers")
     lecteur.add_argument("--sans-pharmacie-test", action="store_true")
-    lecteur.add_argument("--processus", type=int, default=1,
-                         help="pharmacies simulées en même temps (1 par défaut). Le jeu obtenu est le même.")
+    lecteur.add_argument("--processus", type=int, help="pharmacies simulées en même temps. Le jeu obtenu est le même.")
     lecteur.add_argument("--remplacer", action="store_true", help="reconstruire un jeu existant")
     lecteur.add_argument("--erreurs", type=float, nargs="?", const=1.0, default=None, metavar="MULTIPLICATEUR",
                          help="ajoute des erreurs réalistes pour tester la phase 1 (1 = taux normal, 2 = double)")
     return lecteur.parse_args(arguments)
 
 
+def parametres_et_processus(options: argparse.Namespace) -> tuple[Parametres, int]:
+    """Valeurs du fichier de configuration, remplacées par les options données en ligne de commande."""
+    configuration = lire_configuration(options.config)
+    parametres = configuration["parametres"]
+    remplacements = {
+        "nombre_pharmacies": options.pharmacies, "nombre_produits_catalogue": options.produits,
+        "nombre_produits_par_pharmacie": options.assortiment, "graine_aleatoire": options.graine,
+        "date_fin": options.fin, "date_debut": options.debut,
+    }
+    if options.fin is not None and options.debut is None:
+        # Nouvelle fin, même durée d'historique.
+        remplacements["date_debut"] = options.fin - (parametres.date_fin - parametres.date_debut)
+    if options.sans_pharmacie_test:
+        remplacements["avec_pharmacie_test"] = False
+    parametres = dataclasses.replace(parametres, **{nom: valeur for nom, valeur in remplacements.items()
+                                                    if valeur is not None})
+    processus = options.processus if options.processus is not None else configuration["processus"]
+    return parametres, processus
+
+
 def main(arguments: list[str] | None = None) -> int:
     options = lire_arguments(arguments)
     try:
-        parametres = Parametres(
-            nombre_pharmacies=options.pharmacies, nombre_produits_catalogue=options.produits,
-            nombre_produits_par_pharmacie=options.assortiment, date_debut=options.debut, date_fin=options.fin,
-            graine_aleatoire=options.graine, avec_pharmacie_test=not options.sans_pharmacie_test)
+        parametres, processus = parametres_et_processus(options)
     except ValueError as erreur:
         raise SystemExit(f"Paramètre invalide : {erreur}")
-    if not 1 <= options.processus <= NOMBRE_PROCESSUS_MAXIMUM:
-        raise SystemExit(f"Paramètre invalide : --processus doit être entre 1 et {NOMBRE_PROCESSUS_MAXIMUM}")
+    if not 1 <= processus <= NOMBRE_PROCESSUS_MAXIMUM:
+        raise SystemExit(f"Paramètre invalide : processus doit être entre 1 et {NOMBRE_PROCESSUS_MAXIMUM}")
     if options.erreurs is not None and not 0 < options.erreurs <= 20:
         raise SystemExit("Paramètre invalide : --erreurs doit être entre 0 et 20")
+    if options.erreurs is not None and parametres.nombre_pharmacies > NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS:
+        raise SystemExit(f"Paramètre invalide : --erreurs est limité à {NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS} pharmacies "
+                         "(l'injection charge des mois entiers en mémoire).")
+    verifier_espace_disque(options.sortie, parametres)
+    print(f"Configuration : {options.config.resolve()}")
+    print(f"{parametres.nombre_pharmacies} pharmacies, {parametres.nombre_produits_catalogue} produits, "
+          f"du {parametres.date_debut} au {parametres.date_fin}, {processus} processus")
+    print(f"Taille estimée du jeu : {estimer_taille_du_jeu(parametres) / 1024 ** 3:.1f} Go")
     preparer_dossier_sortie(options.sortie, options.remplacer)
-    resume = construire_jeu_de_donnees(parametres, options.sortie, nombre_processus=options.processus)
+    resume = construire_jeu_de_donnees(parametres, options.sortie, nombre_processus=processus)
     if options.erreurs is not None:
-        journal = injecter_erreurs(options.sortie, options.erreurs, options.graine)
+        journal = injecter_erreurs(options.sortie, options.erreurs, parametres.graine_aleatoire)
         print(f"Erreurs injectées : {len(journal)} (liste : _verite_terrain/{FICHIER_JOURNAL})")
     print(f"Terminé en {resume['duree_secondes']} s : {options.sortie.resolve()}")
     return 0

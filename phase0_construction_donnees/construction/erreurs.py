@@ -25,7 +25,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .parametres import CODE_PHARMACIE_TEST
+from .parametres import CODE_PHARMACIE_TEST, PREMIER_NUMERO_PRODUIT_INVENTE, code_produit as fabriquer_code_produit
+
+# Codes inventés : chaque type d'erreur a sa plage, toujours au-dessus des vrais produits.
+#   produits recréés : PR70001 et suivants ; EAN invalides : PR80001 ; produits inconnus : PR90001.
+DEBUT_CODES_PRODUITS_RECREES = PREMIER_NUMERO_PRODUIT_INVENTE
+DEBUT_CODES_EAN_INVALIDES = PREMIER_NUMERO_PRODUIT_INVENTE + 10000
+DEBUT_CODES_PRODUITS_INCONNUS = PREMIER_NUMERO_PRODUIT_INVENTE + 20000
 
 FICHIER_JOURNAL = "erreurs_injectees.csv"
 
@@ -183,7 +189,7 @@ class Injecteur:
         for rang, original in enumerate(originaux):
             self.toucher(original)
             copie = list(original)
-            copie[fichier.position("code_produit")] = f"PARA9{rang + 1:03d}"
+            copie[fichier.position("code_produit")] = fabriquer_code_produit(DEBUT_CODES_PRODUITS_RECREES + rang + 1)
             copie[fichier.position("libelle")] = copie[fichier.position("libelle")].upper()
             self.ajouter(fichier, copie)
             self.noter("PRODUIT_RECREE", "doublon", "REJETER", fichier,
@@ -239,7 +245,7 @@ class Injecteur:
             copie = list(original)
             ean = copie[fichier.position("code_ean13")]
             cle_fausse = str((int(ean[-1]) + 1 + int(self.aleatoire.integers(8))) % 10)
-            copie[fichier.position("code_produit")] = f"PARA8{rang + 1:03d}"
+            copie[fichier.position("code_produit")] = fabriquer_code_produit(DEBUT_CODES_EAN_INVALIDES + rang + 1)
             copie[fichier.position("code_ean13")] = ean[:-1] + cle_fausse
             self.ajouter(fichier, copie)
             self.noter("EAN_INVALIDE", "technique", "REJETER", fichier, "clé de contrôle EAN fausse", None, copie)
@@ -329,7 +335,8 @@ class Injecteur:
                     date_vente = date_future.isoformat()
                     code_ticket = f"{code_pharmacie}-{date_future:%Y%m%d}-{8000 + rang:04d}"
                 elif type_erreur == "PRODUIT_INCONNU":
-                    code_ticket, code_produit = f"{code_pharmacie}-{date_compacte}-{8500 + rang:04d}", f"PARA7{rang + 1:03d}"
+                    code_ticket = f"{code_pharmacie}-{date_compacte}-{8500 + rang:04d}"
+                    code_produit = fabriquer_code_produit(DEBUT_CODES_PRODUITS_INCONNUS + rang + 1)
                 else:
                     code_ticket, prix = f"{code_pharmacie}-{date_compacte}-{9000 + rang:04d}", 0.0
                 self.ajouter_ticket(type_erreur, famille, action, description, ticket_modele, ligne_modele, tickets, lignes,

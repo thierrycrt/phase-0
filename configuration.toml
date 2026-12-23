@@ -1,0 +1,36 @@
+# Configuration du générateur de données (phase 0).
+# Modifier les valeurs ci-dessous, puis lancer :
+#   python phase0_construction_donnees/construire_donnees.py --sortie data/brut
+# Une option de la ligne de commande (par exemple --pharmacies 100) remplace la valeur de ce fichier.
+# Une fourchette s'écrit [minimum, maximum].
+
+[volume]
+nombre_pharmacies = 20                 # hors pharmacie test, 2000 au plus
+nombre_produits_catalogue = 2000       # 50000 au plus
+nombre_produits_par_pharmacie = 1500   # assortiment de chaque pharmacie
+avec_pharmacie_test = true             # pharmacie PH0000, sans hasard, pour vérifier à la main
+
+[historique]
+date_fin = 2026-11-30                  # dernier jour des données
+duree_mois = 24                        # temps d'historique, en mois (72 au plus)
+
+[tetes_de_gondole]
+# Nombre de têtes de gondole par pharmacie, selon sa taille (20 au plus).
+petite = [3, 4]
+moyenne = [4, 6]
+grande = [6, 8]
+
+[vitrines]
+# Nombre de vitrines par pharmacie, selon sa taille (10 au plus).
+petite = [1, 1]
+moyenne = [1, 2]
+grande = [2, 2]
+
+[ruptures]
+# Ruptures fournisseur en même temps dans une pharmacie.
+# Chaque pharmacie reçoit un plafond tiré dans cette fourchette (0 = aucune rupture).
+simultanees_par_pharmacie = [1, 4]
+
+[execution]
+graine = 42                            # même graine = mêmes fichiers
+processus = 1                          # pharmacies simulées en même temps (1 par cœur au plus)

@@ -1,7 +1,7 @@
 # Phase 0 — Comment ça marche
 
 Ce document explique, en une page, comment la phase 0 construit les données.
-Pour lancer le script et connaître les options, voir le [README](README.md).
+Pour lancer le script et connaître les options, voir le [README](../README.md).
 
 ## Le principe
 
@@ -53,7 +53,7 @@ Pour chaque produit et chaque jour, la demande multiplie plusieurs facteurs :
 
 Il y a deux sortes de produits :
 
-* **gros vendeurs** (20 % du catalogue, environ 300 par pharmacie) : chacun vise entre 3 et 7 unités par semaine ;
+* **gros vendeurs** (environ 300 par pharmacie, soit 20 % de son assortiment, quelle que soit la taille du catalogue) : chacun vise entre 3 et 7 unités par semaine ;
 * **petits vendeurs** (les autres) : souvent moins d'1 unité par semaine, jamais plus de 2,5 en moyenne.
 
 Résultat avec les réglages par défaut : environ 160 tickets par jour et 2 200 unités par semaine par pharmacie.

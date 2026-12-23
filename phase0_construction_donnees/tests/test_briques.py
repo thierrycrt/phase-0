@@ -78,14 +78,19 @@ def test_gros_vendeurs_entre_3_et_7_par_semaine():
     # Ventes visées en unités par semaine.
     ventes_semaine = produits.ventes_moyennes_jour / referentiels.LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
     gros_vendeurs = ventes_semaine[ventes_semaine >= 3 - 0.01]
-    # 20 % du catalogue, tous entre 3 et 7.
-    assert len(gros_vendeurs) == 100
+    # 20 % du catalogue de référence (assortiment × 4/3 = 133 produits), tous entre 3 et 7.
+    assert len(gros_vendeurs) == 27
     assert gros_vendeurs.max() <= 7 + 0.01
     # Les autres restent sous 2,5 par semaine.
     assert ventes_semaine[ventes_semaine < 3 - 0.01].max() <= 2.5 + 0.01
-    # Les best-sellers sont tous des gros vendeurs.
+    # Les best-sellers passent en premier : tous gros vendeurs s'il y a de la place,
+    # sinon tous les gros vendeurs sont des best-sellers.
     est_best_seller = produits.libelle.str.contains(referentiels.MOTS_BEST_SELLERS)
-    assert (ventes_semaine[est_best_seller] >= 3 - 0.01).all()
+    est_gros_vendeur = ventes_semaine >= 3 - 0.01
+    if est_best_seller.sum() <= est_gros_vendeur.sum():
+        assert est_gros_vendeur[est_best_seller].all()
+    else:
+        assert est_best_seller[est_gros_vendeur].all()
 
 
 def test_cle_ean13():

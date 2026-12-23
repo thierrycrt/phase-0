@@ -6,10 +6,53 @@ Une valeur hors bornes arrête le programme avant toute écriture.
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # Code de la pharmacie test : données régulières, faciles à vérifier à la main.
 CODE_PHARMACIE_TEST = "PH0000"
+
+# Bornes des réglages.
+NOMBRE_PHARMACIES_MAXIMUM = 2000
+NOMBRE_PRODUITS_CATALOGUE_MAXIMUM = 50000
+
+# Codes produits : « PR » + 5 chiffres, soit 7 caractères (PR00001 à PR50000).
+PREFIXE_CODE_PRODUIT = "PR"
+CHIFFRES_CODE_PRODUIT = 5
+# Les erreurs injectées inventent des produits inconnus à partir de PR70000.
+# Ce numéro doit rester au-dessus du plus grand produit réel : aucun faux code ne tombe sur un vrai produit.
+PREMIER_NUMERO_PRODUIT_INVENTE = 70000
+if PREMIER_NUMERO_PRODUIT_INVENTE <= NOMBRE_PRODUITS_CATALOGUE_MAXIMUM:
+    raise RuntimeError("les codes inventés doivent rester au-dessus du plus grand code produit réel")
+
+
+# Bornes des emplacements et des ruptures.
+TAILLES_DE_PHARMACIE = ("petite", "moyenne", "grande")
+TETES_DE_GONDOLE_MAXIMUM = 20
+VITRINES_MAXIMUM = 10
+RUPTURES_SIMULTANEES_MAXIMUM = 50
+
+
+def verifier_fourchette(nom: str, fourchette, minimum_permis: int, maximum_permis: int) -> None:
+    """Une fourchette = 2 entiers (minimum, maximum), dans les bornes, minimum <= maximum."""
+    if (not isinstance(fourchette, (tuple, list)) or len(fourchette) != 2
+            or not all(isinstance(valeur, int) and not isinstance(valeur, bool) for valeur in fourchette)):
+        raise ValueError(f"{nom} doit être une fourchette de 2 nombres entiers, par exemple [3, 6]")
+    minimum, maximum = fourchette
+    if not minimum_permis <= minimum <= maximum <= maximum_permis:
+        raise ValueError(f"{nom} : il faut {minimum_permis} <= minimum <= maximum <= {maximum_permis}")
+
+
+def verifier_fourchettes_par_taille(nom: str, fourchettes: dict, maximum_permis: int) -> None:
+    """Une fourchette pour chaque taille de pharmacie : petite, moyenne, grande."""
+    if not isinstance(fourchettes, dict) or set(fourchettes) != set(TAILLES_DE_PHARMACIE):
+        raise ValueError(f"{nom} doit donner une fourchette pour : {', '.join(TAILLES_DE_PHARMACIE)}")
+    for taille, fourchette in fourchettes.items():
+        verifier_fourchette(f"{nom}.{taille}", fourchette, 1, maximum_permis)
+
+
+def code_produit(numero: int) -> str:
+    """Code d'un produit à partir de son numéro (1 -> PR00001)."""
+    return f"{PREFIXE_CODE_PRODUIT}{numero:0{CHIFFRES_CODE_PRODUIT}d}"
 
 
 @dataclass(frozen=True)
@@ -21,12 +64,29 @@ class Parametres:
     date_fin: dt.date = dt.date(2026, 11, 30)
     graine_aleatoire: int = 42           # même graine = mêmes fichiers
     avec_pharmacie_test: bool = True
+    # Têtes de gondole et vitrines : fourchette (minimum, maximum) par pharmacie, selon sa taille.
+    tetes_de_gondole_par_taille: dict = field(default_factory=lambda: {
+        "petite": (3, 4), "moyenne": (4, 6), "grande": (6, 8)})
+    vitrines_par_taille: dict = field(default_factory=lambda: {
+        "petite": (1, 1), "moyenne": (1, 2), "grande": (2, 2)})
+    # Ruptures fournisseur en même temps dans une pharmacie : fourchette (minimum, maximum).
+    # Chaque pharmacie reçoit un plafond tiré dans cette fourchette : elle ne subit jamais plus de ruptures en même temps.
+    ruptures_simultanees_par_pharmacie: tuple = (1, 4)
 
     def __post_init__(self) -> None:
-        if not 0 <= self.nombre_pharmacies <= 500:
-            raise ValueError("nombre_pharmacies doit être entre 0 et 500")
-        if not 50 <= self.nombre_produits_catalogue <= 20000:
-            raise ValueError("nombre_produits_catalogue doit être entre 50 et 20000")
+        # Types d'abord : un texte à la place d'un nombre (fichier mal rempli) est refusé clairement.
+        for nom in ("nombre_pharmacies", "nombre_produits_catalogue", "nombre_produits_par_pharmacie", "graine_aleatoire"):
+            valeur = getattr(self, nom)
+            if not isinstance(valeur, int) or isinstance(valeur, bool):
+                raise ValueError(f"{nom} doit être un nombre entier")
+        if not isinstance(self.avec_pharmacie_test, bool):
+            raise ValueError("avec_pharmacie_test doit valoir true ou false")
+        if not all(isinstance(date, dt.date) for date in (self.date_debut, self.date_fin)):
+            raise ValueError("date_debut et date_fin doivent être des dates")
+        if not 0 <= self.nombre_pharmacies <= NOMBRE_PHARMACIES_MAXIMUM:
+            raise ValueError(f"nombre_pharmacies doit être entre 0 et {NOMBRE_PHARMACIES_MAXIMUM}")
+        if not 50 <= self.nombre_produits_catalogue <= NOMBRE_PRODUITS_CATALOGUE_MAXIMUM:
+            raise ValueError(f"nombre_produits_catalogue doit être entre 50 et {NOMBRE_PRODUITS_CATALOGUE_MAXIMUM}")
         if not 10 <= self.nombre_produits_par_pharmacie <= self.nombre_produits_catalogue:
             raise ValueError("nombre_produits_par_pharmacie doit être entre 10 et la taille du catalogue")
         if self.date_fin <= self.date_debut:
@@ -37,6 +97,11 @@ class Parametres:
             raise ValueError("graine_aleatoire doit être un entier positif")
         if self.nombre_pharmacies == 0 and not self.avec_pharmacie_test:
             raise ValueError("il faut au moins une pharmacie")
+        verifier_fourchettes_par_taille("tetes_de_gondole_par_taille", self.tetes_de_gondole_par_taille,
+                                        TETES_DE_GONDOLE_MAXIMUM)
+        verifier_fourchettes_par_taille("vitrines_par_taille", self.vitrines_par_taille, VITRINES_MAXIMUM)
+        verifier_fourchette("ruptures_simultanees_par_pharmacie", self.ruptures_simultanees_par_pharmacie, 0,
+                            RUPTURES_SIMULTANEES_MAXIMUM)
 
     @property
     def nombre_jours(self) -> int:

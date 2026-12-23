@@ -165,6 +165,10 @@ def controle_manquants(dossier: Path) -> list[str]:
     return erreurs
 
 
+# Le contrôle charge tout le jeu en mémoire : au-delà, il faudrait le réécrire (par exemple en DuckDB).
+NOMBRE_PHARMACIES_MAXIMUM_CONTROLE = 301   # 300 pharmacies + la pharmacie test
+
+
 CONTROLES = [controle_equation_stock, controle_stock_positif, controle_tickets, controle_prix_et_jours,
              controle_achats, controle_diffusions, controle_manquants]
 
@@ -187,6 +191,11 @@ def main(arguments: list[str] | None = None) -> int:
         print("Ce jeu contient des erreurs injectées : ces contrôles ne valent que pour un jeu propre.")
         print("Le nettoyage est le rôle de la phase 1.")
         return 2
+    nombre_pharmacies = len(lire(options.donnees, "referentiels", "pharmacies.csv"))
+    if nombre_pharmacies > NOMBRE_PHARMACIES_MAXIMUM_CONTROLE:
+        print(f"Refus : le contrôle charge tout le jeu en mémoire, il est limité à {NOMBRE_PHARMACIES_MAXIMUM_CONTROLE} "
+              f"pharmacies ({nombre_pharmacies} ici).")
+        return 3
     erreurs = controler(options.donnees)
     for erreur in erreurs:
         print("ERREUR", erreur)

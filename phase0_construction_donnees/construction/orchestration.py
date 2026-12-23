@@ -31,14 +31,13 @@ NOMBRE_PROCESSUS_MAXIMUM = 64
 
 @dataclass
 class ContexteCommun:
-    """Tout ce qui est commun aux pharmacies : référentiels, calendrier, tableaux de prix et de ruptures."""
+    """Tout ce qui est commun aux pharmacies : référentiels, calendrier, ruptures, générateurs aléatoires."""
     parametres: Parametres
     calendrier: pd.DataFrame
     produits: pd.DataFrame
     pharmacies: pd.DataFrame
     emplacements: pd.DataFrame
     assortiments: list
-    tarifs: pd.DataFrame
     campagnes: pd.DataFrame
     annees: list
     codes_laboratoires: list
@@ -46,10 +45,15 @@ class ContexteCommun:
     rang_laboratoire: np.ndarray
     quantite_palier: np.ndarray
     unites_gratuites_par_palier: np.ndarray
-    rupture_jour_produit: np.ndarray
+    ruptures: pd.DataFrame                 # ruptures fournisseur du catalogue
+    rupture_jour_debut: np.ndarray         # jour de début de chaque rupture (0 = premier jour)
+    rupture_jour_fin: np.ndarray
+    rupture_position_produit: np.ndarray   # position du produit dans le catalogue
     codes_produits: np.ndarray
     prix_achat_ht: np.ndarray
     generateurs_pharmacies: list
+    generateurs_tarifs: list
+    generateurs_ruptures: list
 
 
 def creer_generateurs_aleatoires(graine: int, nombre: int) -> list[np.random.Generator]:
@@ -75,7 +79,7 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     # ------------------------------------------------------------------
     calendrier = construire_calendrier(parametres.date_debut, nombre_jours + MARGE_LIVRAISON_JOURS)
     dates = calendrier.date
-    alea_referentiels, alea_campagnes, alea_tarifs = creer_generateurs_aleatoires(parametres.graine_aleatoire, 3)
+    alea_referentiels, alea_campagnes = creer_generateurs_aleatoires(parametres.graine_aleatoire, 2)
     fournisseurs = referentiels.construire_fournisseurs()
     produits = referentiels.construire_produits(parametres, alea_referentiels)
     pharmacies = referentiels.construire_pharmacies(parametres, alea_referentiels)
@@ -84,7 +88,6 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     conditions = referentiels.construire_conditions_unites_gratuites(produits, parametres, alea_referentiels)
     ruptures = referentiels.construire_ruptures_fournisseurs(produits, parametres, alea_referentiels)
     annees = sorted({date.year for date in dates[:nombre_jours]})
-    tarifs = referentiels.construire_tarifs(pharmacies, produits, assortiments, annees, alea_tarifs)
     campagnes = construire_campagnes(produits, parametres, alea_campagnes)
     afficher(f"Référentiels : {len(pharmacies)} pharmacies, {len(produits)} produits, {len(campagnes)} campagnes")
 
@@ -92,7 +95,6 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     ecrivain.ecrire("referentiels", "produits", produits)
     ecrivain.ecrire("referentiels", "pharmacies", pharmacies)
     ecrivain.ecrire("referentiels", "emplacements", emplacements)
-    ecrivain.ecrire("referentiels", "tarifs_vente", tarifs)
     ecrivain.ecrire("referentiels", "conditions_unites_gratuites", conditions)
     ecrivain.ecrire("achats", "ruptures_fournisseurs", ruptures)
     ecrivain.ecrire("marketing", "campagnes", campagnes)
@@ -106,13 +108,12 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     offres = produits[["code_produit"]].merge(conditions, on="code_produit", how="left")
     quantite_palier = offres.quantite_palier.fillna(0).astype(np.int64).to_numpy()
     unites_gratuites_par_palier = offres.unites_gratuites_par_palier.fillna(0).astype(np.int64).to_numpy()
-    # Rupture : tableau (jours, produits) à True quand le laboratoire ne livre pas.
-    rupture_jour_produit = np.zeros((nombre_jours, len(produits)), dtype=bool)
+    # Ruptures : jours de début et de fin, et position du produit dans le catalogue.
+    # Chaque pharmacie choisira ensuite celles qu'elle subit (au plus 4 en même temps).
     position_du_code = {code: position for position, code in enumerate(produits.code_produit)}
-    for rupture in ruptures.itertuples():
-        jour_debut = (rupture.date_debut - parametres.date_debut).days
-        jour_fin = (rupture.date_fin - parametres.date_debut).days
-        rupture_jour_produit[jour_debut:jour_fin + 1, position_du_code[rupture.code_produit]] = True
+    rupture_jour_debut = np.array([(date - parametres.date_debut).days for date in ruptures.date_debut], dtype=np.int64)
+    rupture_jour_fin = np.array([(date - parametres.date_debut).days for date in ruptures.date_fin], dtype=np.int64)
+    rupture_position_produit = np.array([position_du_code[code] for code in ruptures.code_produit], dtype=np.int64)
     codes_produits = produits.code_produit.to_numpy()
     prix_achat_ht = produits.prix_achat_ht.to_numpy()
 
@@ -121,12 +122,16 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     # ------------------------------------------------------------------
     contexte = ContexteCommun(
         parametres=parametres, calendrier=calendrier, produits=produits, pharmacies=pharmacies,
-        emplacements=emplacements, assortiments=assortiments, tarifs=tarifs, campagnes=campagnes, annees=annees,
+        emplacements=emplacements, assortiments=assortiments, campagnes=campagnes, annees=annees,
         codes_laboratoires=codes_laboratoires, delai_par_laboratoire=delai_par_laboratoire,
         rang_laboratoire=rang_laboratoire, quantite_palier=quantite_palier,
-        unites_gratuites_par_palier=unites_gratuites_par_palier, rupture_jour_produit=rupture_jour_produit,
+        unites_gratuites_par_palier=unites_gratuites_par_palier, ruptures=ruptures,
+        rupture_jour_debut=rupture_jour_debut, rupture_jour_fin=rupture_jour_fin,
+        rupture_position_produit=rupture_position_produit,
         codes_produits=codes_produits, prix_achat_ht=prix_achat_ht,
-        generateurs_pharmacies=creer_generateurs_aleatoires(parametres.graine_aleatoire + 1, len(pharmacies)))
+        generateurs_pharmacies=creer_generateurs_aleatoires(parametres.graine_aleatoire + 1, len(pharmacies)),
+        generateurs_tarifs=creer_generateurs_aleatoires(parametres.graine_aleatoire + 2, len(pharmacies)),
+        generateurs_ruptures=creer_generateurs_aleatoires(parametres.graine_aleatoire + 3, len(pharmacies)))
     totaux = {nom: 0 for nom in NOMS_TOTAUX}
     for totaux_pharmacie, message in simuler_toutes_les_pharmacies(contexte, ecrivain, nombre_processus):
         for nom in NOMS_TOTAUX:
@@ -156,6 +161,18 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
     est_reguliere = bool(pharmacie.est_pharmacie_test)
     planning = planning_selon_pharmacie(pharmacie, contexte.emplacements, positions, contexte.produits, contexte.campagnes,
                                         contexte.parametres, aleatoire)
+    # Ruptures subies par cette pharmacie : son plafond de ruptures en même temps est tiré dans la fourchette.
+    # Résultat : tableau (jours, produits) à True quand le laboratoire ne livre pas.
+    minimum_simultane, maximum_simultane = contexte.parametres.ruptures_simultanees_par_pharmacie
+    plafond_ruptures = int(contexte.generateurs_ruptures[numero_pharmacie].integers(minimum_simultane, maximum_simultane + 1))
+    ruptures_subies = referentiels.choisir_ruptures_subies(
+        contexte.rupture_jour_debut, contexte.rupture_jour_fin, contexte.rupture_position_produit, positions, nombre_jours,
+        maximum_simultane=plafond_ruptures)
+    rang_dans_assortiment = {int(position): rang for rang, position in enumerate(positions)}
+    est_en_rupture = np.zeros((nombre_jours, len(positions)), dtype=bool)
+    for numero in ruptures_subies:
+        rang = rang_dans_assortiment[int(contexte.rupture_position_produit[numero])]
+        est_en_rupture[contexte.rupture_jour_debut[numero]:contexte.rupture_jour_fin[numero] + 1, rang] = True
     produits_pharmacie = ProduitsPharmacie(
         ventes_moyennes_jour=contexte.produits.ventes_moyennes_jour.to_numpy()[positions],
         categories=contexte.produits.categorie.to_numpy()[positions],
@@ -164,7 +181,7 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         delai_laboratoire_jours=contexte.delai_par_laboratoire[contexte.rang_laboratoire[positions]],
         quantite_palier=contexte.quantite_palier[positions],
         unites_gratuites_par_palier=contexte.unites_gratuites_par_palier[positions],
-        est_en_rupture=contexte.rupture_jour_produit[:, positions],
+        est_en_rupture=est_en_rupture,
     )
     resultat = simuler_pharmacie(produits_pharmacie, pharmacie.facteur_volume, pharmacie.taille, est_reguliere,
                                  planning, positions, contexte.calendrier, nombre_jours, len(codes_laboratoires), aleatoire)
@@ -180,7 +197,9 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         "code_fournisseur_habituel": fournisseur_habituel, "stock_cible_initial": resultat.stock_cible_initial}))
 
     # Ventes : tickets et lignes, un fichier par mois.
-    tarifs_pharmacie = contexte.tarifs[contexte.tarifs.code_pharmacie == code_pharmacie]
+    tarifs_pharmacie = referentiels.construire_tarifs_pharmacie(pharmacie, contexte.produits, positions, contexte.annees,
+                                                                 contexte.generateurs_tarifs[numero_pharmacie])
+    ecrivain.ecrire("referentiels", "tarifs_vente", tarifs_pharmacie)
     prix_par_annee = {annee: tarifs_pharmacie[tarifs_pharmacie.annee == annee].set_index("code_produit")
                       .prix_vente_ttc.reindex(codes_assortiment).to_numpy() for annee in contexte.annees}
     tickets, lignes_tickets = construire_tickets(resultat.ventes, code_pharmacie, codes_assortiment, prix_par_annee,
@@ -237,6 +256,12 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         verite.insert(1, "effet_reel", [diffusion.effet_reel for diffusion in planning.diffusions])
         ecrivain.ecrire("_verite_terrain", "effet_reel_diffusions", verite)
     totaux_pharmacie["diffusions"] += len(diffusions)
+    ecrivain.ecrire("_verite_terrain", "ruptures_subies", pd.DataFrame({
+        "code_pharmacie": code_pharmacie,
+        "code_rupture": contexte.ruptures.code_rupture.to_numpy()[ruptures_subies],
+        "code_produit": contexte.ruptures.code_produit.to_numpy()[ruptures_subies],
+        "date_debut": contexte.ruptures.date_debut.to_numpy()[ruptures_subies],
+        "date_fin": contexte.ruptures.date_fin.to_numpy()[ruptures_subies]}))
     for jour, quantite_perdue in resultat.demande_perdue_par_mois:
         avec_perte = quantite_perdue > 0
         ecrivain.ecrire("_verite_terrain", "demande_perdue_par_mois", pd.DataFrame({

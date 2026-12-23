@@ -1,0 +1,5 @@
+.venv
+__pycache__/
+.pytest_cache/
+# Jeux de données générés : trop gros pour le dépôt.
+data/

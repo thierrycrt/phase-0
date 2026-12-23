@@ -11,7 +11,7 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from .parametres import CODE_PHARMACIE_TEST, Parametres
+from .parametres import CODE_PHARMACIE_TEST, Parametres, code_produit
 
 # ---------------------------------------------------------------------------
 # Fournisseurs
@@ -102,8 +102,57 @@ CATEGORIES = {
                    ["taille 1", "taille 2", "taille 3", "taille 4"]),
 }
 
-# Gros vendeurs : 20 % du catalogue, soit environ 300 produits par pharmacie.
+# Variantes d'un produit, par catégorie : type de peau, parfum, goût, format...
+# Chaque liste commence par "" (pas de variante). Une variante combine un élément de chaque liste.
+# Elles permettent d'aller jusqu'à 50 000 produits tous différents.
+VARIANTES = {
+    "Soins visage": [["", "peau sèche", "peau grasse", "peau sensible", "peau mixte", "peau mature"],
+                     ["", "sans parfum", "bio", "recharge"]],
+    "Solaire": [["", "sans parfum", "teinté", "résistant à l'eau", "peau sensible", "peau claire"],
+                ["", "format voyage", "édition été"]],
+    "Capillaire": [["", "cheveux secs", "cheveux gras", "cheveux colorés", "cheveux fins", "cuir chevelu sensible",
+                    "cheveux bouclés", "usage fréquent"],
+                   ["", "sans sulfate", "bio", "recharge", "format familial"]],
+    "Corps & hygiène": [["", "peau sèche", "peau atopique", "peau sensible", "peau normale"],
+                        ["", "sans parfum", "parfum fleur d'oranger", "recharge"]],
+    "Hygiène bucco-dentaire": [["", "menthe fraîche", "menthe douce", "citron", "sans menthe", "goût fruits"],
+                               ["", "format voyage", "fluor", "sans fluor", "bio"]],
+    "Bébé": [["", "peau atopique", "peau normale", "peau sèche", "nouveau-né", "sans parfum"],
+             ["", "bio", "recharge", "format voyage"]],
+    "Compléments alimentaires": [["", "goût orange", "goût fruits rouges", "goût citron", "sans sucre", "vegan"],
+                                 ["", "bio", "cure 1 mois", "cure 3 mois", "format familial", "adulte", "enfant"]],
+    "Minceur": [["", "goût ananas", "goût thé vert", "goût pêche", "goût citron", "sans sucre"],
+                ["", "bio", "cure 10 jours", "cure 20 jours", "cure 1 mois"]],
+    "Premiers soins": [["", "taille S", "taille M", "taille L", "assortiment", "enfant", "transparent", "imperméable"],
+                       ["", "stérile", "hypoallergénique", "format poche", "format familial", "couleur chair"]],
+    "Rhume & hiver": [["", "adulte", "enfant", "nourrisson", "sans sucre", "miel citron"],
+                      ["", "bio", "format poche", "aux huiles essentielles"]],
+    "Allergies": [["", "adulte", "enfant", "sans conservateur", "monodose", "aux huiles essentielles"],
+                  ["", "bio", "format poche", "format voyage", "printemps", "longue durée", "recharge"]],
+    "Anti-moustiques": [["", "zones tempérées", "zones tropicales", "peau sensible", "sans parfum", "enfant dès 6 mois"],
+                        ["", "format voyage", "longue durée", "aux huiles essentielles", "recharge"]],
+    "Orthopédie": [["", "côté gauche", "côté droit", "universel"], ["", "beige", "noir", "bleu marine", "gris"],
+                   ["", "sport", "confort", "renforcé"]],
+}
+
+
+def variantes_de_la_categorie(categorie: str) -> list[str]:
+    """Toutes les variantes d'une catégorie, de "" (aucune) à « peau sèche bio »."""
+    combinaisons = [""]
+    for liste in VARIANTES[categorie]:
+        combinaisons = [f"{debut} {element}".strip() for debut in combinaisons for element in liste]
+    return combinaisons
+
+
+# Début des codes EAN fictifs (12 premiers chiffres, la clé est calculée ensuite).
+PREMIER_DEBUT_EAN_INTERNE = 290000000000
+
+# Gros vendeurs : 20 % d'un catalogue de référence, soit environ 300 produits par pharmacie.
 PART_GROS_VENDEURS = 0.20
+# Catalogue de référence = assortiment × 4/3 (le rapport 2 000 / 1 500 de la V3).
+RAPPORT_CATALOGUE_ASSORTIMENT = 4 / 3
+# Probabilité qu'une pharmacie référence un gros vendeur donné.
+PROBABILITE_GROS_VENDEUR_REFERENCE = 0.90
 # Fourchette des ventes moyennes d'un gros vendeur, en unités par semaine et par pharmacie.
 VENTES_SEMAINE_MINIMUM = 3.0
 VENTES_SEMAINE_MAXIMUM = 7.0
@@ -136,12 +185,12 @@ NOMS_PHARMACIE = ["du Centre", "de la Gare", "de la Mairie", "du Marché", "des 
 TYPOLOGIES = ["centre-ville", "quartier", "centre commercial", "rural"]
 PROBABILITES_TYPOLOGIE = [0.35, 0.30, 0.15, 0.20]
 
-# Tailles : probabilité, facteur de volume, surface m² (min, max),
-#           têtes de gondole (min, max), vitrines (min, max).
+# Tailles : probabilité, facteur de volume, surface m² (min, max).
+# Les fourchettes de têtes de gondole et de vitrines sont dans les paramètres (fichier de configuration).
 TAILLES = {
-    "petite": (0.35, 0.55, (60, 120), (3, 4), (1, 1)),
-    "moyenne": (0.45, 1.00, (120, 250), (4, 6), (1, 2)),
-    "grande": (0.20, 2.10, (250, 600), (6, 8), (2, 2)),
+    "petite": (0.35, 0.55, (60, 120)),
+    "moyenne": (0.45, 1.00, (120, 250)),
+    "grande": (0.20, 2.10, (250, 600)),
 }
 
 
@@ -174,13 +223,18 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
     lignes = []
     for categorie, nombre in zip(noms_categories, produits_par_categorie):
         _part, taux_tva, (prix_min, prix_max), marques, types_produit, contenances = CATEGORIES[categorie]
-        combinaisons = [(marque, type_produit, contenance)
-                        for marque in marques for type_produit in types_produit for contenance in contenances]
-        tirages = aleatoire.choice(len(combinaisons), size=nombre, replace=len(combinaisons) < nombre)
+        variantes = variantes_de_la_categorie(categorie)
+        nombre_combinaisons = len(marques) * len(types_produit) * len(variantes) * len(contenances)
+        tirages = aleatoire.choice(nombre_combinaisons, size=nombre, replace=nombre_combinaisons < nombre)
         libelles_deja_vus: dict[str, int] = {}
         for numero in tirages:
-            marque, type_produit, contenance = combinaisons[numero]
-            libelle = f"{marque} {type_produit} {contenance}"
+            # Le numéro tiré désigne une combinaison marque × type × variante × contenance.
+            numero, rang_contenance = divmod(int(numero), len(contenances))
+            numero, rang_variante = divmod(numero, len(variantes))
+            rang_marque, rang_type = divmod(numero, len(types_produit))
+            marque, type_produit = marques[rang_marque], types_produit[rang_type]
+            contenance, variante = contenances[rang_contenance], variantes[rang_variante]
+            libelle = " ".join(partie for partie in (marque, type_produit, variante, contenance) if partie)
             # Si le libellé existe déjà, on crée une variante « lot ».
             if libelle in libelles_deja_vus:
                 libelles_deja_vus[libelle] += 1
@@ -192,9 +246,10 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
     produits = pd.DataFrame(lignes, columns=["categorie", "taux_tva", "prix_min", "prix_max", "marque", "libelle", "contenance"])
     produits = produits.sample(frac=1, random_state=int(aleatoire.integers(2**31))).reset_index(drop=True)
     nombre_produits = len(produits)
-    produits.insert(0, "code_produit", [f"PARA{numero + 1:04d}" for numero in range(nombre_produits)])
-    # Codes EAN fictifs commençant par 3401.
-    debuts = 340100000000 + aleatoire.choice(9_999_999, size=nombre_produits, replace=False)
+    produits.insert(0, "code_produit", [code_produit(numero + 1) for numero in range(nombre_produits)])
+    # Codes EAN fictifs : préfixe 29, réservé par GS1 à l'usage interne (« circulation restreinte »).
+    # Aucun produit vendu en magasin ne porte un tel code : jamais le code d'un vrai produit.
+    debuts = PREMIER_DEBUT_EAN_INTERNE + aleatoire.choice(9_999_999, size=nombre_produits, replace=False)
     produits.insert(1, "code_ean13", calculer_ean13(debuts))
 
     prix_achat = (produits.prix_min + (produits.prix_max - produits.prix_min) * aleatoire.beta(2, 3, nombre_produits)) * 0.72
@@ -214,7 +269,11 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
     ventes_moyennes_jour = np.clip(popularite, 0.003, plafond_petits_vendeurs)
     # Gros vendeurs : les best-sellers d'abord, puis les produits les plus populaires.
     est_best_seller = produits.libelle.str.contains(MOTS_BEST_SELLERS).to_numpy()
-    nombre_gros_vendeurs = round(nombre_produits * PART_GROS_VENDEURS)
+    # Le nombre de gros vendeurs suit la taille de l'assortiment, pas celle du catalogue :
+    # sinon, un grand catalogue remplirait chaque pharmacie de gros vendeurs et gonflerait ses ventes.
+    # Réglages V3 (2 000 produits, 1 500 par pharmacie) : 400 gros vendeurs, comme avant.
+    catalogue_de_reference = min(nombre_produits, round(parametres.nombre_produits_par_pharmacie * RAPPORT_CATALOGUE_ASSORTIMENT))
+    nombre_gros_vendeurs = round(catalogue_de_reference * PART_GROS_VENDEURS)
     ordre_de_popularite = np.lexsort((-popularite, ~est_best_seller))
     positions_gros_vendeurs = ordre_de_popularite[:nombre_gros_vendeurs]
     # Chaque gros vendeur vise entre 3 et 7 unités par semaine (avant saisons et mises en avant).
@@ -237,7 +296,9 @@ def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator
     for numero in range(parametres.nombre_pharmacies):
         code_postal, ville, region = VILLES[int(aleatoire.integers(len(VILLES)))]
         taille = noms_tailles[int(aleatoire.choice(len(noms_tailles), p=probabilites_taille))]
-        _proba, volume, (surface_min, surface_max), (tg_min, tg_max), (vitrine_min, vitrine_max) = TAILLES[taille]
+        _proba, volume, (surface_min, surface_max) = TAILLES[taille]
+        tg_min, tg_max = parametres.tetes_de_gondole_par_taille[taille]
+        vitrine_min, vitrine_max = parametres.vitrines_par_taille[taille]
         typologie = TYPOLOGIES[int(aleatoire.choice(len(TYPOLOGIES), p=PROBABILITES_TYPOLOGIE))]
         # Les centres commerciaux vendent un peu moins cher, les pharmacies rurales un peu plus.
         indice_prix = {"centre commercial": 0.94, "rural": 1.04}.get(typologie, 1.0) * aleatoire.uniform(0.96, 1.04)
@@ -276,38 +337,55 @@ def choisir_assortiments(nombre_pharmacies: int, produits: pd.DataFrame, paramet
                          aleatoire: np.random.Generator) -> list[np.ndarray]:
     """Pour chaque pharmacie : les positions des produits référencés, triées.
 
-    Le tirage favorise les produits populaires : les best-sellers sont presque partout.
+    1. Les gros vendeurs sont presque partout : chacun est gardé avec une probabilité de 90 %.
+    2. Le reste de l'assortiment est tiré parmi les petits vendeurs, en favorisant les plus populaires.
+    Ainsi, les ventes d'une pharmacie ne dépendent pas de la taille du catalogue.
     """
-    poids = np.sqrt(produits.ventes_moyennes_jour.to_numpy())
-    poids = poids / poids.sum()
+    ventes = produits.ventes_moyennes_jour.to_numpy()
+    seuil_gros_vendeur = VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE * 0.999
+    positions_gros_vendeurs = np.flatnonzero(ventes >= seuil_gros_vendeur)
+    positions_petits_vendeurs = np.flatnonzero(ventes < seuil_gros_vendeur)
+    poids_petits_vendeurs = np.sqrt(ventes[positions_petits_vendeurs])
+    poids_petits_vendeurs = poids_petits_vendeurs / poids_petits_vendeurs.sum()
+    taille_assortiment = parametres.nombre_produits_par_pharmacie
     assortiments = []
     for _numero in range(nombre_pharmacies):
-        positions = aleatoire.choice(len(produits), size=parametres.nombre_produits_par_pharmacie, replace=False, p=poids)
+        gros_gardes = positions_gros_vendeurs[aleatoire.random(len(positions_gros_vendeurs)) < PROBABILITE_GROS_VENDEUR_REFERENCE]
+        gros_gardes = gros_gardes[:taille_assortiment]
+        nombre_petits = min(taille_assortiment - len(gros_gardes), len(positions_petits_vendeurs))
+        petits_choisis = aleatoire.choice(positions_petits_vendeurs, size=nombre_petits, replace=False, p=poids_petits_vendeurs)
+        positions = np.concatenate([gros_gardes, petits_choisis])
+        # Petit catalogue : si les petits vendeurs ne suffisent pas, on complète avec les gros vendeurs restants.
+        if len(positions) < taille_assortiment:
+            restants = np.setdiff1d(positions_gros_vendeurs, gros_gardes)
+            positions = np.concatenate([positions, restants[:taille_assortiment - len(positions)]])
         assortiments.append(np.sort(positions))
     return assortiments
 
 
-def construire_tarifs(pharmacies: pd.DataFrame, produits: pd.DataFrame, assortiments: list[np.ndarray],
-                      annees: list[int], aleatoire: np.random.Generator) -> pd.DataFrame:
-    """Prix de vente TTC libres, par pharmacie et par produit, revus chaque 1er janvier."""
+def construire_tarifs_pharmacie(pharmacie, produits: pd.DataFrame, positions: np.ndarray, annees: list[int],
+                                aleatoire: np.random.Generator) -> pd.DataFrame:
+    """Prix de vente TTC libres d'une pharmacie, par produit, revus chaque 1er janvier.
+
+    Calculés pharmacie par pharmacie : la mémoire reste la même, quel que soit le nombre de pharmacies.
+    """
+    prix_conseille = produits.prix_public_conseille_ttc.to_numpy()[positions]
+    if pharmacie.est_pharmacie_test:
+        ecart_produit = np.ones(len(positions))
+    else:
+        ecart_produit = aleatoire.uniform(0.95, 1.05, len(positions))
+    prix_courant = prix_conseille * pharmacie.indice_prix * ecart_produit
     morceaux = []
-    for pharmacie, positions in zip(pharmacies.itertuples(), assortiments):
-        prix_conseille = produits.prix_public_conseille_ttc.to_numpy()[positions]
-        if pharmacie.est_pharmacie_test:
-            ecart_produit = np.ones(len(positions))
-        else:
-            ecart_produit = aleatoire.uniform(0.95, 1.05, len(positions))
-        prix_courant = prix_conseille * pharmacie.indice_prix * ecart_produit
-        for rang_annee, annee in enumerate(annees):
-            if rang_annee > 0 and not pharmacie.est_pharmacie_test:
-                # Hausse annuelle de 1 à 3 %.
-                prix_courant = prix_courant * aleatoire.uniform(1.01, 1.03, len(positions))
-            morceaux.append(pd.DataFrame({
-                "code_pharmacie": pharmacie.code_pharmacie,
-                "code_produit": produits.code_produit.to_numpy()[positions],
-                "annee": annee,
-                "prix_vente_ttc": np.round(prix_courant, 2),
-            }))
+    for rang_annee, annee in enumerate(annees):
+        if rang_annee > 0 and not pharmacie.est_pharmacie_test:
+            # Hausse annuelle de 1 à 3 %.
+            prix_courant = prix_courant * aleatoire.uniform(1.01, 1.03, len(positions))
+        morceaux.append(pd.DataFrame({
+            "code_pharmacie": pharmacie.code_pharmacie,
+            "code_produit": produits.code_produit.to_numpy()[positions],
+            "annee": annee,
+            "prix_vente_ttc": np.round(prix_courant, 2),
+        }))
     return pd.concat(morceaux, ignore_index=True)
 
 
@@ -350,3 +428,23 @@ def construire_ruptures_fournisseurs(produits: pd.DataFrame, parametres: Paramet
     ruptures = ruptures.sort_values(["date_debut", "code_produit"]).reset_index(drop=True)
     ruptures.insert(0, "code_rupture", [f"RUP{numero + 1:05d}" for numero in range(len(ruptures))])
     return ruptures
+
+
+def choisir_ruptures_subies(jour_debut: np.ndarray, jour_fin: np.ndarray, position_produit: np.ndarray,
+                            positions_assortiment: np.ndarray, nombre_jours: int, maximum_simultane: int) -> np.ndarray:
+    """Renvoie les numéros des ruptures que la pharmacie subit, triés par date de début.
+
+    On garde les ruptures du catalogue qui touchent un produit de son assortiment.
+    On les prend dans l'ordre de leur début : une rupture est gardée en entier
+    seulement si, sur toute sa durée, la pharmacie en subit déjà moins de « maximum_simultane ».
+    """
+    candidates = np.flatnonzero(np.isin(position_produit, positions_assortiment))
+    candidates = candidates[np.lexsort((position_produit[candidates], jour_debut[candidates]))]
+    ruptures_en_cours = np.zeros(nombre_jours, dtype=np.int64)
+    gardees = []
+    for numero in candidates:
+        debut, fin = int(jour_debut[numero]), int(jour_fin[numero])
+        if ruptures_en_cours[debut:fin + 1].max() < maximum_simultane:
+            ruptures_en_cours[debut:fin + 1] += 1
+            gardees.append(int(numero))
+    return np.array(gardees, dtype=np.int64)
