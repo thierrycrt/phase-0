@@ -49,15 +49,17 @@ def test_meme_graine_memes_fichiers(jeu_essai, tmp_path):
         assert (jeu_essai / fichier).read_bytes() == (tmp_path / fichier).read_bytes(), fichier
 
 
-def test_pharmacie_test_reguliere(jeu_essai):
+def test_pharmacies_test_sans_hasard(jeu_essai):
+    """La régularité des ventes et des commandes est vérifiée dans test_pharmacies_controle.py."""
     tickets = lire(jeu_essai, "ventes", "tickets_*.csv")
-    tickets_test = tickets[tickets.code_pharmacie == "PH0000"]
+    tickets_test = tickets[tickets.code_pharmacie.isin(["PH0000", "PH9999"])]
     assert (tickets_test.mode_paiement == "CB").all()
     assert (tickets_test.remise_ttc == 0).all()
-    assert (lire(jeu_essai, "stock", "demarque.csv").code_pharmacie != "PH0000").all()
+    assert not lire(jeu_essai, "stock", "demarque.csv").code_pharmacie.isin(["PH0000", "PH9999"]).any()
     verite = lire(jeu_essai, "_verite_terrain", "effet_reel_diffusions.csv")
-    verite_test = verite[verite.code_diffusion.str.contains("PH0000")]
-    assert set(verite_test.effet_reel) <= {2.0, 1.5}
+    verite_test = verite[verite.code_diffusion.str.contains("PH9999")]
+    assert set(verite_test.effet_reel) == {2.0, 1.5}
+    assert not verite.code_diffusion.str.contains("PH0000").any()
 
 
 def test_unites_gratuites_presentes(jeu_essai):
@@ -69,7 +71,7 @@ def test_unites_gratuites_presentes(jeu_essai):
 def test_tete_de_gondole_augmente_les_ventes(jeu_essai):
     """Pendant une diffusion, le produit se vend plus que sa demande normale."""
     verite = lire(jeu_essai, "_verite_terrain", "effet_reel_diffusions.csv")
-    hors_test = verite[~verite.code_diffusion.str.contains("PH0000")]
+    hors_test = verite[~verite.code_diffusion.str.contains("PH9999")]
     rapport = hors_test.quantite_vendue_pendant.sum() / hors_test.demande_sans_diffusion.sum()
     assert 1.2 < rapport < 3.0
 

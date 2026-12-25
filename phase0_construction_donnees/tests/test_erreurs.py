@@ -64,9 +64,9 @@ def test_fichiers_non_touches_identiques(jeu_essai, jeu_avec_erreurs):
             assert fichier_origine.read_bytes() == (dossier / relatif).read_bytes(), relatif
 
 
-def test_pharmacie_test_jamais_abimee(jeu_avec_erreurs):
+def test_pharmacies_test_jamais_abimees(jeu_avec_erreurs):
     _dossier, journal = jeu_avec_erreurs
-    assert not journal.ligne_injectee.str.contains("PH0000").any()
+    assert not journal.ligne_injectee.str.contains("PH0000|PH9999|PR600").any()
 
 
 def test_pas_de_double_injection(jeu_avec_erreurs):

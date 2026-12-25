@@ -11,7 +11,7 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from .parametres import CODE_PHARMACIE_TEST, Parametres, code_produit
+from .parametres import CODE_PHARMACIE_TEST_FIXE, CODE_PHARMACIE_TEST_VARIABLE, Parametres, code_produit
 
 # ---------------------------------------------------------------------------
 # Fournisseurs
@@ -291,7 +291,7 @@ def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator
     probabilites_taille = [TAILLES[taille][0] for taille in noms_tailles]
     lignes = []
     if parametres.avec_pharmacie_test:
-        lignes.append((CODE_PHARMACIE_TEST, "Pharmacie TEST (contrôle)", "00000", "Ville-Test", "Test", "quartier",
+        lignes.append((CODE_PHARMACIE_TEST_FIXE, "Pharmacie TEST fixe", "00000", "Ville-Test", "Test", "quartier",
                        "moyenne", 150, 4, 1, "GRS01", 1.0, 1.0, True))
     for numero in range(parametres.nombre_pharmacies):
         code_postal, ville, region = VILLES[int(aleatoire.integers(len(VILLES)))]
@@ -314,6 +314,10 @@ def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator
             round(indice_prix, 3),
             False,
         ))
+    if parametres.avec_pharmacie_test:
+        # En dernier : les autres pharmacies gardent exactement les mêmes données.
+        lignes.append((CODE_PHARMACIE_TEST_VARIABLE, "Pharmacie TEST variations connues", "00000", "Ville-Test", "Test",
+                       "quartier", "moyenne", 150, 4, 1, "GRS01", 1.0, 1.0, True))
     return pd.DataFrame(lignes, columns=[
         "code_pharmacie", "nom_pharmacie", "code_postal", "ville", "region", "typologie", "taille", "surface_m2",
         "nombre_tetes_de_gondole", "nombre_vitrines", "code_grossiste_principal", "facteur_volume", "indice_prix",

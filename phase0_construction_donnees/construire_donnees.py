@@ -48,8 +48,8 @@ NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS = 300
 
 def estimer_taille_du_jeu(parametres: Parametres) -> int:
     """Taille approximative des CSV produits, en octets."""
-    nombre_pharmacies = parametres.nombre_pharmacies + (1 if parametres.avec_pharmacie_test else 0)
-    return int(nombre_pharmacies * parametres.nombre_produits_par_pharmacie * parametres.nombre_jours
+    # Les pharmacies test n'ont que 20 et 26 produits : leur taille ne compte pas.
+    return int(parametres.nombre_pharmacies * parametres.nombre_produits_par_pharmacie * parametres.nombre_jours
                * OCTETS_PAR_PRODUIT_ET_PAR_JOUR)
 
 
@@ -94,13 +94,14 @@ def lire_arguments(arguments: list[str] | None) -> argparse.Namespace:
     lecteur.add_argument("--config", type=Path, default=FICHIER_CONFIGURATION_PAR_DEFAUT,
                          help="fichier de configuration (défaut : configuration.toml à la racine du dépôt)")
     # Les options suivantes remplacent la valeur du fichier de configuration quand elles sont données.
-    lecteur.add_argument("--pharmacies", type=int, help="nombre de pharmacies, hors pharmacie test (2000 au plus)")
+    lecteur.add_argument("--pharmacies", type=int, help="nombre de pharmacies, hors pharmacies test (2000 au plus)")
     lecteur.add_argument("--produits", type=int, help="taille du catalogue (50000 au plus)")
     lecteur.add_argument("--assortiment", type=int, help="produits référencés par pharmacie")
     lecteur.add_argument("--debut", type=dt.date.fromisoformat, help="AAAA-MM-JJ (remplace la durée d'historique)")
     lecteur.add_argument("--fin", type=dt.date.fromisoformat, help="AAAA-MM-JJ")
     lecteur.add_argument("--graine", type=int, help="même graine = mêmes fichiers")
-    lecteur.add_argument("--sans-pharmacie-test", action="store_true")
+    lecteur.add_argument("--sans-pharmacie-test", action="store_true",
+                         help="ne construit pas les deux pharmacies test (PH0000 et PH9999)")
     lecteur.add_argument("--processus", type=int, help="pharmacies simulées en même temps. Le jeu obtenu est le même.")
     lecteur.add_argument("--remplacer", action="store_true", help="reconstruire un jeu existant")
     lecteur.add_argument("--erreurs", type=float, nargs="?", const=1.0, default=None, metavar="MULTIPLICATEUR",

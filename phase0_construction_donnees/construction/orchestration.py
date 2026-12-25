@@ -16,9 +16,12 @@ import pandas as pd
 from . import referentiels
 from .calendrier import construire_calendrier
 from .ecriture import EcrivainCsv
-from .mises_en_avant import construire_campagnes, planning_selon_pharmacie
-from .parametres import Parametres
-from .simulation import MARGE_LIVRAISON_JOURS, STATUT_PARTIELLE, STATUT_RUPTURE, ProduitsPharmacie, simuler_pharmacie
+from .mises_en_avant import PlanningPharmacie, construire_campagnes, planning_pharmacie
+from .parametres import CODE_PHARMACIE_TEST_FIXE, CODE_PHARMACIE_TEST_VARIABLE, Parametres
+from .pharmacies_controle import (construire_demande_attendue, construire_planning, construire_produits_test,
+                                  construire_ruptures_test, positions_des_produits, simuler_pharmacie_test)
+from .simulation import (MARGE_LIVRAISON_JOURS, STATUT_PARTIELLE, STATUT_RUPTURE, ProduitsPharmacie,
+                         ResultatPharmacie, simuler_pharmacie)
 from .tickets import construire_tickets
 
 # Le grossiste facture un peu plus cher que le laboratoire.
@@ -84,11 +87,23 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     produits = referentiels.construire_produits(parametres, alea_referentiels)
     pharmacies = referentiels.construire_pharmacies(parametres, alea_referentiels)
     emplacements = referentiels.construire_emplacements(pharmacies)
-    assortiments = referentiels.choisir_assortiments(len(pharmacies), produits, parametres, alea_referentiels)
+    # Un tirage par pharmacie, sauf la seconde pharmacie test. Celui de PH0000 est remplacé plus bas :
+    # il est gardé pour que les autres pharmacies aient toujours les mêmes données.
+    nombre_tirages = parametres.nombre_pharmacies + (1 if parametres.avec_pharmacie_test else 0)
+    assortiments = referentiels.choisir_assortiments(nombre_tirages, produits, parametres, alea_referentiels)
     conditions = referentiels.construire_conditions_unites_gratuites(produits, parametres, alea_referentiels)
     ruptures = referentiels.construire_ruptures_fournisseurs(produits, parametres, alea_referentiels)
     annees = sorted({date.year for date in dates[:nombre_jours]})
     campagnes = construire_campagnes(produits, parametres, alea_campagnes)
+    if parametres.avec_pharmacie_test:
+        # Produits et ruptures des pharmacies test : ajoutés après tous les tirages au hasard.
+        produits_test = construire_produits_test(parametres)
+        ruptures_test = construire_ruptures_test(produits_test, parametres, premier_numero=len(ruptures) + 1)
+        premiere_position = len(produits)
+        assortiments[0] = positions_des_produits(CODE_PHARMACIE_TEST_FIXE, premiere_position)
+        assortiments.append(positions_des_produits(CODE_PHARMACIE_TEST_VARIABLE, premiere_position))
+        produits = pd.concat([produits, produits_test], ignore_index=True)
+        ruptures = pd.concat([ruptures, ruptures_test], ignore_index=True)
     afficher(f"Référentiels : {len(pharmacies)} pharmacies, {len(produits)} produits, {len(campagnes)} campagnes")
 
     ecrivain.ecrire("referentiels", "fournisseurs", fournisseurs)
@@ -148,31 +163,44 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     return resume
 
 
-def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecrivain: EcrivainCsv) -> tuple[dict, str]:
-    """Simule une pharmacie et écrit ses fichiers. Renvoie ses totaux et un message de suivi."""
-    pharmacie = next(contexte.pharmacies.iloc[[numero_pharmacie]].itertuples())
-    positions = contexte.assortiments[numero_pharmacie]
+def marquer_jours_en_rupture(contexte: ContexteCommun, positions: np.ndarray, ruptures_subies: np.ndarray) -> np.ndarray:
+    """Tableau (jours, produits) à True quand le laboratoire ne livre pas."""
+    rang_dans_assortiment = {int(position): rang for rang, position in enumerate(positions)}
+    est_en_rupture = np.zeros((contexte.parametres.nombre_jours, len(positions)), dtype=bool)
+    for numero in ruptures_subies:
+        rang = rang_dans_assortiment[int(contexte.rupture_position_produit[numero])]
+        est_en_rupture[contexte.rupture_jour_debut[numero]:contexte.rupture_jour_fin[numero] + 1, rang] = True
+    return est_en_rupture
+
+
+def simuler_pour_controle(contexte: ContexteCommun, code_pharmacie: str,
+                          positions: np.ndarray) -> tuple[PlanningPharmacie, np.ndarray, ResultatPharmacie]:
+    """Pharmacie test : aucun hasard. Elle subit toutes les ruptures prévues pour ses produits."""
+    planning = construire_planning(code_pharmacie, positions, contexte.parametres)
+    ruptures_subies = np.flatnonzero(np.isin(contexte.rupture_position_produit, positions))
+    est_en_rupture = marquer_jours_en_rupture(contexte, positions, ruptures_subies)
+    # Tous les produits test viennent du même laboratoire.
+    rang_laboratoire = int(contexte.rang_laboratoire[positions[0]])
+    resultat = simuler_pharmacie_test(code_pharmacie, positions, planning, est_en_rupture, rang_laboratoire,
+                                      contexte.parametres)
+    return planning, ruptures_subies, resultat
+
+
+def simuler_au_hasard(contexte: ContexteCommun, numero_pharmacie: int, pharmacie,
+                      positions: np.ndarray) -> tuple[PlanningPharmacie, np.ndarray, ResultatPharmacie]:
+    """Pharmacie réaliste : planning, ruptures et ventes tirés au hasard."""
     aleatoire = contexte.generateurs_pharmacies[numero_pharmacie]
     nombre_jours = contexte.parametres.nombre_jours
-    dates = contexte.calendrier.date
-    codes_laboratoires = contexte.codes_laboratoires
-    codes_produits = contexte.codes_produits
-    totaux_pharmacie = {nom: 0 for nom in NOMS_TOTAUX}
-    est_reguliere = bool(pharmacie.est_pharmacie_test)
-    planning = planning_selon_pharmacie(pharmacie, contexte.emplacements, positions, contexte.produits, contexte.campagnes,
-                                        contexte.parametres, aleatoire)
+    emplacements = contexte.emplacements[contexte.emplacements.code_pharmacie == pharmacie.code_pharmacie]
+    planning = planning_pharmacie(pharmacie.taille, emplacements, positions, contexte.produits, contexte.campagnes,
+                                  contexte.parametres, aleatoire)
     # Ruptures subies par cette pharmacie : son plafond de ruptures en même temps est tiré dans la fourchette.
-    # Résultat : tableau (jours, produits) à True quand le laboratoire ne livre pas.
     minimum_simultane, maximum_simultane = contexte.parametres.ruptures_simultanees_par_pharmacie
     plafond_ruptures = int(contexte.generateurs_ruptures[numero_pharmacie].integers(minimum_simultane, maximum_simultane + 1))
     ruptures_subies = referentiels.choisir_ruptures_subies(
         contexte.rupture_jour_debut, contexte.rupture_jour_fin, contexte.rupture_position_produit, positions, nombre_jours,
         maximum_simultane=plafond_ruptures)
-    rang_dans_assortiment = {int(position): rang for rang, position in enumerate(positions)}
-    est_en_rupture = np.zeros((nombre_jours, len(positions)), dtype=bool)
-    for numero in ruptures_subies:
-        rang = rang_dans_assortiment[int(contexte.rupture_position_produit[numero])]
-        est_en_rupture[contexte.rupture_jour_debut[numero]:contexte.rupture_jour_fin[numero] + 1, rang] = True
+    est_en_rupture = marquer_jours_en_rupture(contexte, positions, ruptures_subies)
     produits_pharmacie = ProduitsPharmacie(
         ventes_moyennes_jour=contexte.produits.ventes_moyennes_jour.to_numpy()[positions],
         categories=contexte.produits.categorie.to_numpy()[positions],
@@ -183,8 +211,25 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         unites_gratuites_par_palier=contexte.unites_gratuites_par_palier[positions],
         est_en_rupture=est_en_rupture,
     )
-    resultat = simuler_pharmacie(produits_pharmacie, pharmacie.facteur_volume, pharmacie.taille, est_reguliere,
-                                 planning, positions, contexte.calendrier, nombre_jours, len(codes_laboratoires), aleatoire)
+    resultat = simuler_pharmacie(produits_pharmacie, pharmacie.facteur_volume, pharmacie.taille, planning, positions,
+                                 contexte.calendrier, nombre_jours, len(contexte.codes_laboratoires), aleatoire)
+    return planning, ruptures_subies, resultat
+
+
+def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecrivain: EcrivainCsv) -> tuple[dict, str]:
+    """Simule une pharmacie et écrit ses fichiers. Renvoie ses totaux et un message de suivi."""
+    pharmacie = next(contexte.pharmacies.iloc[[numero_pharmacie]].itertuples())
+    positions = contexte.assortiments[numero_pharmacie]
+    aleatoire = contexte.generateurs_pharmacies[numero_pharmacie]
+    nombre_jours = contexte.parametres.nombre_jours
+    dates = contexte.calendrier.date
+    codes_laboratoires = contexte.codes_laboratoires
+    codes_produits = contexte.codes_produits
+    totaux_pharmacie = {nom: 0 for nom in NOMS_TOTAUX}
+    if pharmacie.est_pharmacie_test:
+        planning, ruptures_subies, resultat = simuler_pour_controle(contexte, pharmacie.code_pharmacie, positions)
+    else:
+        planning, ruptures_subies, resultat = simuler_au_hasard(contexte, numero_pharmacie, pharmacie, positions)
     codes_assortiment = codes_produits[positions]
     code_pharmacie = pharmacie.code_pharmacie
 
@@ -203,7 +248,7 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
     prix_par_annee = {annee: tarifs_pharmacie[tarifs_pharmacie.annee == annee].set_index("code_produit")
                       .prix_vente_ttc.reindex(codes_assortiment).to_numpy() for annee in contexte.annees}
     tickets, lignes_tickets = construire_tickets(resultat.ventes, code_pharmacie, codes_assortiment, prix_par_annee,
-                                                 dates, est_reguliere, aleatoire)
+                                                 dates, bool(pharmacie.est_pharmacie_test), aleatoire)
     ecrivain.ecrire_par_mois("ventes", "tickets", tickets, "date_vente")
     ecrivain.ecrire_par_mois("ventes", "lignes_tickets", lignes_tickets.assign(code_pharmacie=code_pharmacie),
                              "date_vente")
@@ -248,7 +293,9 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         "code_emplacement": diffusion.code_emplacement, "type_emplacement": diffusion.type_emplacement,
         "code_produit": codes_produits[diffusion.position_produit], "date_debut": dates.iat[diffusion.jour_debut],
         "date_fin": dates.iat[diffusion.jour_fin], "nombre_semaines": diffusion.nombre_semaines,
-        "code_campagne": diffusion.code_campagne} for numero, diffusion in enumerate(planning.diffusions)])
+        "code_campagne": diffusion.code_campagne} for numero, diffusion in enumerate(planning.diffusions)],
+        columns=["code_diffusion", "code_pharmacie", "code_emplacement", "type_emplacement", "code_produit",
+                 "date_debut", "date_fin", "nombre_semaines", "code_campagne"])     # PH0000 n'a aucune diffusion
     ecrivain.ecrire("marketing", "diffusions", diffusions)
     if len(diffusions):
         verite = resultat.verite_diffusions
@@ -267,6 +314,10 @@ def simuler_une_pharmacie(contexte: ContexteCommun, numero_pharmacie: int, ecriv
         ecrivain.ecrire("_verite_terrain", "demande_perdue_par_mois", pd.DataFrame({
             "code_pharmacie": code_pharmacie, "mois": f"{dates.iat[jour]:%Y-%m}",
             "code_produit": codes_assortiment[avec_perte], "quantite_perdue": quantite_perdue[avec_perte]}))
+    if pharmacie.est_pharmacie_test:
+        # Demande exacte de chaque semaine, y compris après la fin des données : sert à noter les prévisions.
+        ecrivain.ecrire("_verite_terrain", "demande_attendue_pharmacies_test", construire_demande_attendue(
+            code_pharmacie, codes_assortiment, planning, positions, contexte.parametres))
     message = f"  {code_pharmacie} : {len(tickets)} tickets, {len(resultat.commandes)} lignes de commande"
     return totaux_pharmacie, message
 

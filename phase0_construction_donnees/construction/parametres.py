@@ -8,8 +8,10 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass, field
 
-# Code de la pharmacie test : données régulières, faciles à vérifier à la main.
-CODE_PHARMACIE_TEST = "PH0000"
+# Les deux pharmacies test, sans aucun hasard (voir pharmacies_controle.py).
+CODE_PHARMACIE_TEST_FIXE = "PH0000"         # mêmes ventes, commandes et réceptions chaque semaine
+CODE_PHARMACIE_TEST_VARIABLE = "PH9999"     # variations connues : saison, hausse, tête de gondole...
+CODES_PHARMACIES_TEST = (CODE_PHARMACIE_TEST_FIXE, CODE_PHARMACIE_TEST_VARIABLE)
 
 # Bornes des réglages.
 NOMBRE_PHARMACIES_MAXIMUM = 2000
@@ -23,6 +25,8 @@ CHIFFRES_CODE_PRODUIT = 5
 PREMIER_NUMERO_PRODUIT_INVENTE = 70000
 if PREMIER_NUMERO_PRODUIT_INVENTE <= NOMBRE_PRODUITS_CATALOGUE_MAXIMUM:
     raise RuntimeError("les codes inventés doivent rester au-dessus du plus grand code produit réel")
+# Les produits des pharmacies test commencent à PR60001 : entre les vrais produits et les produits inventés.
+PREMIER_NUMERO_PRODUIT_TEST = 60001
 
 
 # Bornes des emplacements et des ruptures.
@@ -57,13 +61,13 @@ def code_produit(numero: int) -> str:
 
 @dataclass(frozen=True)
 class Parametres:
-    nombre_pharmacies: int = 20          # pharmacies simulées, hors pharmacie test
+    nombre_pharmacies: int = 20          # pharmacies simulées, hors pharmacies test
     nombre_produits_catalogue: int = 2000
     nombre_produits_par_pharmacie: int = 1500
     date_debut: dt.date = dt.date(2024, 12, 1)
     date_fin: dt.date = dt.date(2026, 11, 30)
     graine_aleatoire: int = 42           # même graine = mêmes fichiers
-    avec_pharmacie_test: bool = True
+    avec_pharmacie_test: bool = True     # les deux pharmacies test, ou aucune
     # Têtes de gondole et vitrines : fourchette (minimum, maximum) par pharmacie, selon sa taille.
     tetes_de_gondole_par_taille: dict = field(default_factory=lambda: {
         "petite": (3, 4), "moyenne": (4, 6), "grande": (6, 8)})

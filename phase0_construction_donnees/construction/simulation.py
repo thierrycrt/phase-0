@@ -65,7 +65,7 @@ class ResultatPharmacie:
 
 
 def calculer_effets_diffusions(planning: PlanningPharmacie, rang_du_produit: dict, nombre_jours: int,
-                               nombre_produits: int, est_reguliere: bool) -> tuple[np.ndarray, np.ndarray]:
+                               nombre_produits: int) -> tuple[np.ndarray, np.ndarray]:
     """Renvoie deux tableaux (jours, produits) :
     - l'effet réel des diffusions sur la demande ;
     - l'effet prévu par le pharmacien, qu'il anticipe 14 jours avant.
@@ -76,25 +76,21 @@ def calculer_effets_diffusions(planning: PlanningPharmacie, rang_du_produit: dic
         rang = rang_du_produit[diffusion.position_produit]
         debut, fin, effet = diffusion.jour_debut, diffusion.jour_fin, diffusion.effet_reel
         effet_jour = np.full(fin - debut + 1, effet)
-        if not est_reguliere:
-            # Montée en puissance : les 2 premiers jours, l'effet n'est pas complet.
-            effet_jour[:2] = 1 + (effet - 1) * 0.6
-            # Report d'achat : les clients ont déjà acheté, la demande baisse 7 jours.
-            fin_creux = min(fin + 8, nombre_jours)
-            creux = 0.85 if effet > 1.5 else 0.93
-            effet_reel[fin + 1:fin_creux, rang] = np.minimum(effet_reel[fin + 1:fin_creux, rang], creux)
+        # Montée en puissance : les 2 premiers jours, l'effet n'est pas complet.
+        effet_jour[:2] = 1 + (effet - 1) * 0.6
+        # Report d'achat : les clients ont déjà acheté, la demande baisse 7 jours.
+        fin_creux = min(fin + 8, nombre_jours)
+        creux = 0.85 if effet > 1.5 else 0.93
+        effet_reel[fin + 1:fin_creux, rang] = np.minimum(effet_reel[fin + 1:fin_creux, rang], creux)
         # Si deux diffusions se chevauchent sur un produit, on garde l'effet le plus fort.
         effet_reel[debut:fin + 1, rang] = np.maximum(effet_reel[debut:fin + 1, rang], effet_jour)
-        if est_reguliere:
-            prevu = effet
-        else:
-            prevu = EFFET_PREVU_TETE_DE_GONDOLE if diffusion.type_emplacement == "TETE_DE_GONDOLE" else EFFET_PREVU_VITRINE
+        prevu = EFFET_PREVU_TETE_DE_GONDOLE if diffusion.type_emplacement == "TETE_DE_GONDOLE" else EFFET_PREVU_VITRINE
         debut_anticipation = max(0, debut - 14)
         effet_prevu[debut_anticipation:fin + 1, rang] = np.maximum(effet_prevu[debut_anticipation:fin + 1, rang], prevu)
     return effet_reel, effet_prevu
 
 
-def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille: str, est_reguliere: bool,
+def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille: str,
                       planning: PlanningPharmacie, positions_assortiment: np.ndarray, calendrier: pd.DataFrame,
                       nombre_jours: int, nombre_laboratoires: int, aleatoire: np.random.Generator) -> ResultatPharmacie:
     """Simule une pharmacie sur toute la période. Les produits sont repérés par leur rang dans l'assortiment."""
@@ -109,46 +105,33 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
     # ------------------------------------------------------------------
     # Étape A : demande des clients.
     # ------------------------------------------------------------------
-    if est_reguliere:
-        demande_par_produit = produits.ventes_moyennes_jour.copy()
-        croissance_annuelle = 0.0
-        saison = np.ones((nombre_jours, nombre_produits))
-        poids_jour = np.where(est_ouvert[:nombre_jours], 1.0, 0.0)
-    else:
-        # Chaque pharmacie a sa clientèle : on varie la demande de chaque produit.
-        demande_petits_vendeurs = produits.ventes_moyennes_jour * facteur_volume * aleatoire.lognormal(0, 0.35, nombre_produits)
-        # Gros vendeurs : variation plus faible, la moyenne reste entre 3 et 7 par semaine.
-        # Les grandes pharmacies vendent un peu plus.
-        variation_gros_vendeurs = facteur_volume ** 0.25 * aleatoire.lognormal(0, 0.12, nombre_produits)
-        demande_gros_vendeurs = np.clip(produits.ventes_moyennes_jour * variation_gros_vendeurs,
-                                        VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE,
-                                        VENTES_SEMAINE_MAXIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE)
-        est_gros_vendeur = produits.ventes_moyennes_jour >= VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
-        demande_par_produit = np.where(est_gros_vendeur, demande_gros_vendeurs, demande_petits_vendeurs)
-        croissance_annuelle = aleatoire.normal(0.02, 0.04)
-        saison = np.ones((nombre_jours, nombre_produits))
-        for categorie in np.unique(produits.categories):
-            colonnes = produits.categories == categorie
-            saison[:, colonnes] = facteur_saisonnier(categorie, jours_annee[:nombre_jours])[:, None]
-        poids_jour = POIDS_JOUR_SEMAINE[jours_semaine[:nombre_jours]] * est_ouvert[:nombre_jours]
+    # Chaque pharmacie a sa clientèle : on varie la demande de chaque produit.
+    demande_petits_vendeurs = produits.ventes_moyennes_jour * facteur_volume * aleatoire.lognormal(0, 0.35, nombre_produits)
+    # Gros vendeurs : variation plus faible, la moyenne reste entre 3 et 7 par semaine.
+    # Les grandes pharmacies vendent un peu plus.
+    variation_gros_vendeurs = facteur_volume ** 0.25 * aleatoire.lognormal(0, 0.12, nombre_produits)
+    demande_gros_vendeurs = np.clip(produits.ventes_moyennes_jour * variation_gros_vendeurs,
+                                    VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE,
+                                    VENTES_SEMAINE_MAXIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE)
+    est_gros_vendeur = produits.ventes_moyennes_jour >= VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
+    demande_par_produit = np.where(est_gros_vendeur, demande_gros_vendeurs, demande_petits_vendeurs)
+    croissance_annuelle = aleatoire.normal(0.02, 0.04)
+    saison = np.ones((nombre_jours, nombre_produits))
+    for categorie in np.unique(produits.categories):
+        colonnes = produits.categories == categorie
+        saison[:, colonnes] = facteur_saisonnier(categorie, jours_annee[:nombre_jours])[:, None]
+    poids_jour = POIDS_JOUR_SEMAINE[jours_semaine[:nombre_jours]] * est_ouvert[:nombre_jours]
     tendance = (1 + croissance_annuelle) ** (np.arange(nombre_jours) / 365.0)
     # Demande « normale », sans mise en avant (sert aussi à la vérité terrain).
     demande_de_base = demande_par_produit[None, :] * saison * tendance[:, None] * poids_jour[:, None]
-    effet_reel, effet_prevu = calculer_effets_diffusions(planning, rang_du_produit, nombre_jours, nombre_produits,
-                                                         est_reguliere)
+    effet_reel, effet_prevu = calculer_effets_diffusions(planning, rang_du_produit, nombre_jours, nombre_produits)
     demande_attendue = demande_de_base * effet_reel
 
-    if est_reguliere:
-        # Demande sans hasard : on cumule et on vend une unité à chaque unité entière atteinte.
-        cumul = np.floor(np.cumsum(demande_attendue, axis=0))
-        demande_unites = np.diff(cumul, axis=0, prepend=0).astype(np.int64)
-        demande_lignes = demande_unites.copy()
-    else:
-        # Loi de Poisson avec une variation en plus : les ventes réelles sont irrégulières.
-        intensite = demande_attendue * aleatoire.gamma(2.0, 0.5, size=demande_attendue.shape)
-        demande_lignes = aleatoire.poisson(intensite)
-        # Un client prend parfois 2 unités du même produit.
-        demande_unites = demande_lignes + aleatoire.poisson(UNITES_EN_PLUS_PAR_LIGNE * demande_lignes)
+    # Loi de Poisson avec une variation en plus : les ventes réelles sont irrégulières.
+    intensite = demande_attendue * aleatoire.gamma(2.0, 0.5, size=demande_attendue.shape)
+    demande_lignes = aleatoire.poisson(intensite)
+    # Un client prend parfois 2 unités du même produit.
+    demande_unites = demande_lignes + aleatoire.poisson(UNITES_EN_PLUS_PAR_LIGNE * demande_lignes)
 
     # Prévision du pharmacien (sans le jour de la semaine, mais avec ses mises en avant).
     prevision_jour = demande_par_produit[None, :] * saison * tendance[:, None] * effet_prevu
@@ -157,16 +140,11 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
     # Politique de réapprovisionnement.
     # ------------------------------------------------------------------
     laboratoire = produits.rang_laboratoire
-    if est_reguliere:
-        jour_commande_labo = np.zeros(nombre_laboratoires, dtype=int)        # le lundi
-        periode_semaines_labo = np.ones(nombre_laboratoires, dtype=int)
-        decalage_semaine_labo = np.zeros(nombre_laboratoires, dtype=int)
-    else:
-        jour_commande_labo = aleatoire.integers(0, 5, nombre_laboratoires)
-        # Les petites pharmacies commandent plus souvent toutes les 2 semaines.
-        probabilite_quinzaine = {"petite": 0.6, "moyenne": 0.3, "grande": 0.1}[taille]
-        periode_semaines_labo = np.where(aleatoire.random(nombre_laboratoires) < probabilite_quinzaine, 2, 1)
-        decalage_semaine_labo = aleatoire.integers(0, 2, nombre_laboratoires)
+    jour_commande_labo = aleatoire.integers(0, 5, nombre_laboratoires)
+    # Les petites pharmacies commandent plus souvent toutes les 2 semaines.
+    probabilite_quinzaine = {"petite": 0.6, "moyenne": 0.3, "grande": 0.1}[taille]
+    periode_semaines_labo = np.where(aleatoire.random(nombre_laboratoires) < probabilite_quinzaine, 2, 1)
+    decalage_semaine_labo = aleatoire.integers(0, 2, nombre_laboratoires)
     jours_entre_commandes = 7 * periode_semaines_labo[laboratoire]
 
     # Commande directe au labo si le besoin justifie au moins un quart de colis.
@@ -188,10 +166,7 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
     # État initial.
     # ------------------------------------------------------------------
     stock_cible_initial = calculer_stock_cible(prevision_jour[0])
-    if est_reguliere:
-        stock = stock_cible_initial.copy()
-    else:
-        stock = np.round(stock_cible_initial * aleatoire.uniform(0.6, 1.3, nombre_produits)).astype(np.int64)
+    stock = np.round(stock_cible_initial * aleatoire.uniform(0.6, 1.3, nombre_produits)).astype(np.int64)
     resultat = ResultatPharmacie(stock_initial=stock.copy(), stock_cible_initial=stock_cible_initial)
     resultat.code_fournisseur_habituel = np.where(est_direct, laboratoire, -1)
 
@@ -232,14 +207,13 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
             demande_perdue_jour_produit[jour] = demande_unites[jour] - quantite_vendue
 
             # 3) Démarque : rare, plus fréquente pour les produits qui tournent.
-            if not est_reguliere:
-                probabilite_demarque = np.clip(0.006 * demande_de_base[jour], 0, 0.05) * (stock > 0)
-                rangs_demarque = np.flatnonzero(aleatoire.random(nombre_produits) < probabilite_demarque)
-                if len(rangs_demarque):
-                    stock[rangs_demarque] -= 1
-                    morceaux_demarque.append(pd.DataFrame({
-                        "jour": jour, "rang_produit": rangs_demarque, "quantite": 1,
-                        "motif": MOTIFS_DEMARQUE[aleatoire.choice(3, size=len(rangs_demarque), p=[0.5, 0.25, 0.25])]}))
+            probabilite_demarque = np.clip(0.006 * demande_de_base[jour], 0, 0.05) * (stock > 0)
+            rangs_demarque = np.flatnonzero(aleatoire.random(nombre_produits) < probabilite_demarque)
+            if len(rangs_demarque):
+                stock[rangs_demarque] -= 1
+                morceaux_demarque.append(pd.DataFrame({
+                    "jour": jour, "rang_produit": rangs_demarque, "quantite": 1,
+                    "motif": MOTIFS_DEMARQUE[aleatoire.choice(3, size=len(rangs_demarque), p=[0.5, 0.25, 0.25])]}))
 
             # 4) Commandes.
             numero_semaine = jour // 7
@@ -258,13 +232,12 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
                 en_rupture = produits.est_en_rupture[jour, rangs]
                 quantite_livree = np.where(en_rupture, 0, quantite_commandee)
                 statut = np.where(en_rupture, STATUT_RUPTURE, STATUT_COMPLETE).astype(object)
-                if not est_reguliere:
-                    # Livraison partielle occasionnelle en direct labo.
-                    est_partielle = (~en_rupture) & est_direct[rangs] & (aleatoire.random(len(rangs)) < 0.015)
-                    part_livree = aleatoire.uniform(0.3, 0.9, len(rangs))
-                    quantite_livree = np.where(est_partielle, np.floor(quantite_commandee * part_livree).astype(np.int64),
-                                               quantite_livree)
-                    statut = np.where(est_partielle, STATUT_PARTIELLE, statut)
+                # Livraison partielle occasionnelle en direct labo.
+                est_partielle = (~en_rupture) & est_direct[rangs] & (aleatoire.random(len(rangs)) < 0.015)
+                part_livree = aleatoire.uniform(0.3, 0.9, len(rangs))
+                quantite_livree = np.where(est_partielle, np.floor(quantite_commandee * part_livree).astype(np.int64),
+                                           quantite_livree)
+                statut = np.where(est_partielle, STATUT_PARTIELLE, statut)
                 palier = quantite_palier[rangs]
                 palier_sans_zero = np.maximum(palier, 1)
                 unites_gratuites_prevues = np.where(palier > 0, quantite_commandee // palier_sans_zero
@@ -308,7 +281,7 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
     resultat.commandes = (pd.concat(morceaux_commandes, ignore_index=True) if morceaux_commandes
                           else pd.DataFrame(columns=colonnes_commandes))
     # La vérité terrain est exprimée en unités, comme les ventes.
-    unites_par_ligne = 1.0 if est_reguliere else 1.0 + UNITES_EN_PLUS_PAR_LIGNE
+    unites_par_ligne = 1.0 + UNITES_EN_PLUS_PAR_LIGNE
     resultat.verite_diffusions = mesurer_diffusions(planning, rang_du_produit, demande_de_base * unites_par_ligne,
                                                     effet_reel, ventes_jour_produit, demande_perdue_jour_produit,
                                                     nombre_jours)

@@ -71,7 +71,9 @@ Ce dossier sert uniquement à **noter** les modèles, jamais à les construire.
 
 ## Comment on sait que les données sont justes
 
-* **La pharmacie test `PH0000`** : sans hasard, avec des effets fixes (tête de gondole ×2). On peut tout recalculer à la main.
+* **La pharmacie test `PH0000`** : totalement fixe. Mêmes ventes, commandes et réceptions chaque semaine.
+* **La pharmacie test `PH9999`** : des variations connues (samedi, saison, hausse, tête de gondole ×2, vitrine ×1,5, ruptures).
+  On peut tout recalculer à la main.
 * **Le contrôle de cohérence** (`controler_coherence.py`) relit les fichiers sans utiliser le code de la simulation.
   Par exemple : stock de fin de mois = stock initial + reçu − vendu − démarque.
 * **Les tests** (`tests/`) vérifient les briques, la cohérence, la reproductibilité (même graine = mêmes fichiers),

@@ -55,7 +55,7 @@ def construire_tickets(ventes: pd.DataFrame, code_pharmacie: str, codes_produits
     lignes = lignes.sort_values(["jour", "tri_hasard"]).reset_index(drop=True)
     rang_dans_jour = lignes.groupby("jour").cumcount().to_numpy()
     if est_reguliere:
-        # Pharmacie test : toujours 2 lignes par ticket.
+        # Pharmacies test : toujours 2 lignes par ticket.
         numero_ticket_du_jour = rang_dans_jour // 2
     else:
         # Un panier moyen compte entre 1,6 et 2 lignes.

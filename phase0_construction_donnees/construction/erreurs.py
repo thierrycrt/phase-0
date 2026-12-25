@@ -25,7 +25,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .parametres import CODE_PHARMACIE_TEST, PREMIER_NUMERO_PRODUIT_INVENTE, code_produit as fabriquer_code_produit
+from .parametres import (CODES_PHARMACIES_TEST, PREMIER_NUMERO_PRODUIT_INVENTE, PREMIER_NUMERO_PRODUIT_TEST,
+                         code_produit as fabriquer_code_produit)
 
 # Codes inventés : chaque type d'erreur a sa plage, toujours au-dessus des vrais produits.
 #   produits recréés : PR70001 et suivants ; EAN invalides : PR80001 ; produits inconnus : PR90001.
@@ -34,6 +35,14 @@ DEBUT_CODES_EAN_INVALIDES = PREMIER_NUMERO_PRODUIT_INVENTE + 10000
 DEBUT_CODES_PRODUITS_INCONNUS = PREMIER_NUMERO_PRODUIT_INVENTE + 20000
 
 FICHIER_JOURNAL = "erreurs_injectees.csv"
+
+# Débuts des codes à ne jamais abîmer : les pharmacies test (PH0000, PH9999) et leurs produits (PR600..).
+DEBUTS_DES_CODES_DE_TEST = (*CODES_PHARMACIES_TEST, fabriquer_code_produit(PREMIER_NUMERO_PRODUIT_TEST)[:5])
+
+
+def est_ligne_de_test(ligne: list[str]) -> bool:
+    """Vrai si la ligne parle d'une pharmacie test ou d'un produit test."""
+    return any(valeur.startswith(DEBUTS_DES_CODES_DE_TEST) for valeur in ligne)
 
 
 class FichierCsv:
@@ -137,11 +146,11 @@ class Injecteur:
     def lignes_au_hasard(self, fichier: FichierCsv, nombre: int, condition=None) -> list[int]:
         """Numéros de lignes tirés au hasard, sans répétition, parmi celles qui respectent la condition.
 
-        Les lignes de la pharmacie test PH0000 ne sont jamais abîmées : elle reste vérifiable à la main.
+        Les lignes des pharmacies test et de leurs produits ne sont jamais abîmées : elles restent vérifiables à la main.
         """
         numeros = [numero for numero in range(len(fichier.lignes))
                    if id(fichier.lignes[numero]) not in self.lignes_touchees
-                   and not any(valeur.startswith(CODE_PHARMACIE_TEST) for valeur in fichier.lignes[numero])
+                   and not est_ligne_de_test(fichier.lignes[numero])
                    and (condition is None or condition(fichier.lignes[numero]))]
         nombre = min(nombre, len(numeros))
         return sorted(self.aleatoire.choice(numeros, size=nombre, replace=False).tolist()) if nombre else []

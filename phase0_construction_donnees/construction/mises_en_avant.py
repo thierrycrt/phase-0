@@ -14,14 +14,11 @@ import numpy as np
 import pandas as pd
 
 from .calendrier import facteur_saisonnier
-from .parametres import CODE_PHARMACIE_TEST, Parametres
+from .parametres import Parametres
 
 # Catégories d'achat d'impulsion : la tête de gondole y marche mieux.
 BONUS_ACHAT_IMPULSION = {"Solaire": 1.15, "Hygiène bucco-dentaire": 1.1, "Anti-moustiques": 1.15, "Minceur": 1.1,
                          "Orthopédie": 0.8}
-# Effets fixes de la pharmacie test, pour vérifier les analyses à la main.
-EFFET_TEST_TETE_DE_GONDOLE = 2.0
-EFFET_TEST_VITRINE = 1.5
 
 
 @dataclass
@@ -114,33 +111,6 @@ def tirer_effet_reel(categorie: str, est_tete_de_gondole: bool, en_campagne: boo
     return round(float(np.clip(effet, 1.05, 2.0)), 3)
 
 
-def planning_pharmacie_test(emplacements: pd.DataFrame, positions_assortiment: np.ndarray, produits: pd.DataFrame,
-                            parametres: Parametres) -> PlanningPharmacie:
-    """Planning régulier : chaque tête de gondole change toutes les 2 semaines, chaque vitrine toutes les 4."""
-    planning = PlanningPharmacie()
-    lundis = numeros_des_lundis(parametres)
-    ventes_moyennes = produits.ventes_moyennes_jour.to_numpy()
-    meilleurs_produits = positions_assortiment[np.argsort(-ventes_moyennes[positions_assortiment])][:120]
-    for emplacement in emplacements.itertuples():
-        est_tete_de_gondole = emplacement.type_emplacement == "TETE_DE_GONDOLE"
-        duree_semaines = 2 if est_tete_de_gondole else 4
-        numero_emplacement = int(emplacement.code_emplacement[-2:])
-        premiere_semaine = numero_emplacement % duree_semaines
-        for rang_semaine in range(premiere_semaine, len(lundis) - duree_semaines + 1, duree_semaines):
-            rang_produit = (rang_semaine * 7 + numero_emplacement * 13) % len(meilleurs_produits)
-            position_produit = int(meilleurs_produits[rang_produit])
-            jour_debut = lundis[rang_semaine]
-            jour_fin = min(jour_debut + 7 * duree_semaines - 1, parametres.nombre_jours - 1)
-            planning.diffusions.append(Diffusion(
-                emplacement.code_emplacement, emplacement.type_emplacement, position_produit,
-                jour_debut, jour_fin, duree_semaines, "",
-                EFFET_TEST_TETE_DE_GONDOLE if est_tete_de_gondole else EFFET_TEST_VITRINE))
-            # Une dotation de 6 unités chaque trimestre.
-            if est_tete_de_gondole and rang_semaine % 13 == 0:
-                planning.dotations.append(Dotation(position_produit, max(0, jour_debut - 3), 6, ""))
-    return planning
-
-
 def planning_pharmacie(taille: str, emplacements: pd.DataFrame, positions_assortiment: np.ndarray,
                        produits: pd.DataFrame, campagnes: pd.DataFrame, parametres: Parametres,
                        aleatoire: np.random.Generator) -> PlanningPharmacie:
@@ -215,14 +185,3 @@ def planning_pharmacie(taille: str, emplacements: pd.DataFrame, positions_assort
                     code_emplacement, type_emplacement[code_emplacement], int(position), lundi, jour_fin,
                     nombre_semaines, "", tirer_effet_reel(categories[position], est_tete, False, aleatoire)))
     return planning
-
-
-def planning_selon_pharmacie(pharmacie, emplacements: pd.DataFrame, positions_assortiment: np.ndarray,
-                             produits: pd.DataFrame, campagnes: pd.DataFrame, parametres: Parametres,
-                             aleatoire: np.random.Generator) -> PlanningPharmacie:
-    """Choisit le planning régulier pour la pharmacie test, le planning aléatoire sinon."""
-    emplacements_pharmacie = emplacements[emplacements.code_pharmacie == pharmacie.code_pharmacie]
-    if pharmacie.code_pharmacie == CODE_PHARMACIE_TEST:
-        return planning_pharmacie_test(emplacements_pharmacie, positions_assortiment, produits, parametres)
-    return planning_pharmacie(pharmacie.taille, emplacements_pharmacie, positions_assortiment, produits, campagnes,
-                              parametres, aleatoire)

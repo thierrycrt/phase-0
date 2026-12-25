@@ -98,11 +98,11 @@ def test_cle_ean13():
     assert referentiels.calculer_ean13(np.array([400638133393])) == ["4006381333931"]
 
 
-def test_pharmacie_test_presente():
+def test_pharmacies_test_presentes():
     pharmacies = referentiels.construire_pharmacies(Parametres(nombre_pharmacies=3), np.random.default_rng(1))
-    assert pharmacies.code_pharmacie.tolist()[0] == "PH0000"
-    assert pharmacies.est_pharmacie_test.sum() == 1
-    assert len(pharmacies) == 4
+    # PH0000 en premier, PH9999 en dernier.
+    assert pharmacies[pharmacies.est_pharmacie_test].code_pharmacie.tolist() == ["PH0000", "PH9999"]
+    assert pharmacies.code_pharmacie.tolist() == ["PH0000", "PH0001", "PH0002", "PH0003", "PH9999"]
 
 
 # --- Écriture ---------------------------------------------------------------

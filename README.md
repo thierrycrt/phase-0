@@ -8,8 +8,8 @@ Pour comprendre comment les données sont construites : [FONCTIONNEMENT.md](phas
 
 ## Ce qui est construit (réglages par défaut)
 
-* 20 pharmacies + 1 pharmacie test `PH0000` ;
-* 2 000 produits au catalogue, 1 500 produits par pharmacie ;
+* 20 pharmacies + 2 pharmacies test, `PH0000` et `PH9999` ;
+* 2 000 produits au catalogue (+ 46 produits test), 1 500 produits par pharmacie ;
 * 2 ans de données jour par jour (01/12/2024 → 30/11/2026), fermé le dimanche et les jours fériés ;
 * ventes en tickets de caisse, commandes, réceptions, unités gratuites, dotations, ruptures, démarque, inventaires ;
 * têtes de gondole et vitrines, avec un effet réel sur les ventes **qui n'apparaît pas dans les tickets**.
@@ -47,7 +47,7 @@ Docker : l'image copie `configuration.toml` au moment du `docker build`. Après 
 
 | Section | Réglages | Par défaut |
 |---|---|---|
-| `[volume]` | nombre de pharmacies (2 000 au plus), taille du catalogue (50 000 au plus), produits par pharmacie, pharmacie test | 20, 2 000, 1 500, oui |
+| `[volume]` | nombre de pharmacies (2 000 au plus), taille du catalogue (50 000 au plus), produits par pharmacie, pharmacies test | 20, 2 000, 1 500, oui |
 | `[historique]` | date du dernier jour, temps d'historique en mois (72 au plus) | 30/11/2026, 24 mois |
 | `[tetes_de_gondole]` | fourchette par pharmacie, selon sa taille (petite, moyenne, grande) | [3, 4], [4, 6], [6, 8] |
 | `[vitrines]` | fourchette par pharmacie, selon sa taille | [1, 1], [1, 2], [2, 2] |
@@ -92,7 +92,7 @@ python phase0_construction_donnees/construire_donnees.py --sortie data_2000/brut
 | Règle | Détail |
 |---|---|
 | Limites | 2 000 pharmacies et 50 000 produits au plus |
-| Codes produits | `PR` + 5 chiffres, soit 7 caractères : `PR00001` à `PR50000` |
+| Codes produits | `PR` + 5 chiffres, soit 7 caractères : `PR00001` à `PR50000`. Produits test : `PR60001` à `PR60046` |
 | Codes inventés par `--erreurs` | à partir de `PR70001` : jamais le code d'un vrai produit |
 | Codes EAN | fictifs, préfixe `29` réservé par GS1 à l'usage interne : aucun produit vendu en magasin ne les porte |
 | Catalogue | marque × type × variante (peau, goût, parfum, format…) × contenance : 50 000 produits tous différents |
@@ -108,7 +108,7 @@ Essai mesuré : 12 pharmacies, catalogue de 50 000 produits, 4 processus : 38 s,
 ## Erreurs injectées (`--erreurs`)
 
 Un vrai export n'est jamais propre. `--erreurs` abîme le jeu pour tester la phase 1.
-`--erreurs 2` double le nombre d'erreurs. La pharmacie test `PH0000` n'est jamais abîmée.
+`--erreurs 2` double le nombre d'erreurs. Les pharmacies test `PH0000` et `PH9999` ne sont jamais abîmées.
 
 | Famille | Type d'erreur | Action attendue en phase 1 |
 |---|---|---|
@@ -137,7 +137,7 @@ Format : CSV UTF-8, séparateur `;`, décimale `,`. Lecture : `pd.read_csv(fichi
 | `achats/` | `commandes_AAAA-MM`, `lignes_commande_AAAA-MM`, `lignes_reception_AAAA-MM`, `ruptures_fournisseurs` | commandes au laboratoire ou au grossiste ; réceptions avec unités gratuites et motif d'écart |
 | `stock/` | `stock_initial`, `inventaires_AAAA-MM`, `demarque`, `dotations_gratuites` | stock de départ, stock de fin de mois, pertes, unités offertes |
 | `marketing/` | `campagnes`, `diffusions` | campagnes des laboratoires ; produits exposés par emplacement et par période |
-| `_verite_terrain/` | `effet_reel_diffusions`, `demande_perdue_par_mois`, `ruptures_subies`, `erreurs_injectees` | **réservé à l'évaluation** des modèles : à ne pas utiliser pour les analyser |
+| `_verite_terrain/` | `effet_reel_diffusions`, `demande_perdue_par_mois`, `ruptures_subies`, `demande_attendue_pharmacies_test`, `erreurs_injectees` | **réservé à l'évaluation** des modèles : à ne pas utiliser pour les analyser |
 
 ## Règles métier simulées
 
@@ -155,10 +155,44 @@ Format : CSV UTF-8, séparateur `;`, décimale `,`. Lecture : `pd.read_csv(fichi
 7. **Têtes de gondole** : effet entre ×1,1 et ×4,5 (médiane ×1,75), montée en 2 jours,
    puis baisse pendant 7 jours (les clients ont déjà acheté). Vitrine : effet plus faible.
 
-## Pharmacie test PH0000
+## Pharmacies test PH0000 et PH9999
 
-Pas de hasard, pas de saison, pas de démarque. Deux lignes par ticket, paiement CB.
-Effet tête de gondole exactement ×2, vitrine ×1,5. Elle sert à vérifier les analyses à la main.
+Elles servent à contrôler les prévisions. Aucun hasard : on peut tout recalculer à la main.
+
+Points communs :
+
+* 20 produits pour `PH0000`, 26 pour `PH9999`, créés pour elles (`PR60001` à `PR60046`) ; aucune autre pharmacie ne les vend ;
+* ouvertes du lundi au samedi, même les jours fériés ;
+* commande chaque lundi, réception chaque jeudi, à l'unité ;
+* stock de départ : 4 semaines de la plus forte vente ;
+* pas de démarque ni d'unité gratuite ; deux lignes par ticket, paiement CB.
+
+**`PH0000`, totalement fixe.** 5 produits à 1 vente par jour, 5 à 2, 5 à 5 et 5 à 10.
+Chaque semaine : 540 ventes, 540 unités commandées, 540 unités reçues. La prévision doit tomber juste.
+
+**`PH9999`, des variations connues.** Un seul effet par produit :
+
+| Produits | Effet | Règle exacte |
+|---|---|---|
+| `PR60021` à `PR60024` | samedi | 2 fois plus de ventes le samedi |
+| `PR60025` à `PR60028` | saison (solaire) | +80 % mi-juillet, −80 % mi-janvier |
+| `PR60029` à `PR60032` | hausse | +2 % chaque mois |
+| `PR60033` à `PR60036` | tête de gondole | ventes ×2, 2 semaines sur 8 |
+| `PR60037` | vitrine | ventes ×1,5, 4 semaines sur 12 |
+| `PR60038` | rupture passée | 6 livraisons perdues au milieu de la période : 2 semaines sans vente |
+| `PR60039`, `PR60040` | risque de rupture : commande oubliée | plus de commande depuis 3 semaines : il reste 1 et 3 jours de vente à la fin |
+| `PR60041`, `PR60042` | risque de rupture : laboratoire | 3 dernières livraisons perdues : il reste moins d'une semaine de stock |
+| `PR60043`, `PR60044` | rupture en cours : laboratoire | 5 dernières livraisons perdues : stock vide à la fin |
+| `PR60045`, `PR60046` | rupture en cours : commande oubliée | plus de commande depuis 4 semaines : stock vide à la fin |
+
+À la fin des données, `PH9999` a donc 4 produits en rupture et 4 en risque de rupture. `PH0000` n'en a aucun.
+
+La saison et la hausse sont calculées chaque lundi, puis arrondies à l'unité.
+La demande exacte de chaque semaine, et des 4 semaines après la fin des données, est dans
+`_verite_terrain/demande_attendue_pharmacies_test.csv`.
+
+Jeu réduit aux deux pharmacies test (quelques secondes) : `--pharmacies 0`.
+Pour noter les prévisions : `controler_predictions.py`, dans la phase 2 du projet V4.
 
 ## Contrôles de cohérence
 
@@ -197,6 +231,7 @@ Effet tête de gondole exactement ×2, vitrine ×1,5. Elle sert à vérifier les
 | `phase0_construction_donnees/construction/calendrier.py` | jours fériés, ouverture, saisonnalité |
 | `phase0_construction_donnees/construction/referentiels.py` | fournisseurs, produits, pharmacies, tarifs, unités gratuites, ruptures |
 | `phase0_construction_donnees/construction/mises_en_avant.py` | campagnes, têtes de gondole, vitrines |
+| `phase0_construction_donnees/construction/pharmacies_controle.py` | les deux pharmacies test, sans hasard |
 | `phase0_construction_donnees/construction/simulation.py` | boucle jour par jour d'une pharmacie |
 | `phase0_construction_donnees/construction/tickets.py` | découpe des ventes en tickets de caisse |
 | `phase0_construction_donnees/construction/ecriture.py` | écriture sécurisée des CSV |

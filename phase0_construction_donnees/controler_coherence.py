@@ -29,7 +29,9 @@ def lire(dossier: Path, sous_dossier: str, motif: str) -> pd.DataFrame:
 def somme_par_produit(table: pd.DataFrame, colonne_date: str, colonne_quantite: str, date_limite: str) -> pd.Series:
     """Somme des quantités par (pharmacie, produit) jusqu'à date_limite incluse."""
     if table.empty:
-        return pd.Series(dtype=float)
+        # Série vide, avec le même index que les autres : l'addition reste possible.
+        index_vide = pd.MultiIndex.from_arrays([[], []], names=["code_pharmacie", "code_produit"])
+        return pd.Series(index=index_vide, dtype=float)
     avant = table[table[colonne_date] <= date_limite]
     return avant.groupby(["code_pharmacie", "code_produit"])[colonne_quantite].sum()
 
@@ -83,7 +85,7 @@ def controle_tickets(dossier: Path) -> list[str]:
 
 
 def controle_prix_et_jours(dossier: Path) -> list[str]:
-    """C04 : prix vendu = tarif de l'année ; ventes ni le dimanche ni un jour férié ; produit référencé."""
+    """C04 : prix vendu = tarif de l'année ; pas de vente le dimanche ; produit référencé."""
     lignes = lire(dossier, "ventes", "lignes_tickets_*.csv")
     tarifs = lire(dossier, "referentiels", "tarifs_vente.csv")
     assortiment = lire(dossier, "referentiels", "assortiment.csv")
@@ -166,7 +168,7 @@ def controle_manquants(dossier: Path) -> list[str]:
 
 
 # Le contrôle charge tout le jeu en mémoire : au-delà, il faudrait le réécrire (par exemple en DuckDB).
-NOMBRE_PHARMACIES_MAXIMUM_CONTROLE = 301   # 300 pharmacies + la pharmacie test
+NOMBRE_PHARMACIES_MAXIMUM_CONTROLE = 302   # 300 pharmacies + les 2 pharmacies test
 
 
 CONTROLES = [controle_equation_stock, controle_stock_positif, controle_tickets, controle_prix_et_jours,

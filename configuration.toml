@@ -5,10 +5,10 @@
 # Une fourchette s'écrit [minimum, maximum].
 
 [volume]
-nombre_pharmacies = 20                 # hors pharmacie test, 2000 au plus
+nombre_pharmacies = 20                 # hors pharmacies test, 2000 au plus
 nombre_produits_catalogue = 2000       # 50000 au plus
 nombre_produits_par_pharmacie = 1500   # assortiment de chaque pharmacie
-avec_pharmacie_test = true             # pharmacie PH0000, sans hasard, pour vérifier à la main
+avec_pharmacie_test = true             # PH0000 (fixe) et PH9999 (variations connues), sans hasard
 
 [historique]
 date_fin = 2026-11-30                  # dernier jour des données
