@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime as dt
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 from .parametres import CODE_PHARMACIE_TEST_FIXE, CODE_PHARMACIE_TEST_VARIABLE, Parametres, code_produit
 
@@ -204,14 +204,15 @@ def calculer_ean13(debuts_de_code: np.ndarray) -> list[str]:
     return codes_complets
 
 
-def construire_fournisseurs() -> pd.DataFrame:
+def construire_fournisseurs() -> pl.DataFrame:
     """Table des laboratoires et des grossistes."""
     lignes = [(code, nom, "LABORATOIRE", delai) for code, nom, delai, _marques in LABORATOIRES]
     lignes += [(code, nom, "GROSSISTE", delai) for code, nom, delai in GROSSISTES]
-    return pd.DataFrame(lignes, columns=["code_fournisseur", "raison_sociale", "type_fournisseur", "delai_livraison_jours"])
+    return pl.DataFrame(lignes, schema=["code_fournisseur", "raison_sociale", "type_fournisseur", "delai_livraison_jours"],
+                        orient="row")
 
 
-def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) -> pd.DataFrame:
+def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) -> pl.DataFrame:
     """Catalogue : un produit = une marque + un type + une contenance."""
     laboratoire_de_la_marque = {marque: code for code, _nom, _delai, marques in LABORATOIRES for marque in marques}
     noms_categories = list(CATEGORIES)
@@ -243,32 +244,35 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
                 libelles_deja_vus[libelle] = 0
             lignes.append((categorie, taux_tva, prix_min, prix_max, marque, libelle, contenance))
 
-    produits = pd.DataFrame(lignes, columns=["categorie", "taux_tva", "prix_min", "prix_max", "marque", "libelle", "contenance"])
-    produits = produits.sample(frac=1, random_state=int(aleatoire.integers(2**31))).reset_index(drop=True)
-    nombre_produits = len(produits)
-    produits.insert(0, "code_produit", [code_produit(numero + 1) for numero in range(nombre_produits)])
+    nombre_produits = len(lignes)
+    # Mélange du catalogue. Même tirage que la première version : la même graine donne toujours le même catalogue.
+    tirage = np.random.RandomState(int(aleatoire.integers(2**31)))
+    ordre_melange = tirage.choice(nombre_produits, size=nombre_produits, replace=False)
+    produits = pl.DataFrame(
+        lignes, orient="row",
+        schema={"categorie": pl.String, "taux_tva": pl.Float64, "prix_min": pl.Float64, "prix_max": pl.Float64,
+                "marque": pl.String, "libelle": pl.String, "contenance": pl.String})[ordre_melange]
     # Codes EAN fictifs : préfixe 29, réservé par GS1 à l'usage interne (« circulation restreinte »).
     # Aucun produit vendu en magasin ne porte un tel code : jamais le code d'un vrai produit.
     debuts = PREMIER_DEBUT_EAN_INTERNE + aleatoire.choice(9_999_999, size=nombre_produits, replace=False)
-    produits.insert(1, "code_ean13", calculer_ean13(debuts))
+    codes_ean13 = calculer_ean13(debuts)
 
-    prix_achat = (produits.prix_min + (produits.prix_max - produits.prix_min) * aleatoire.beta(2, 3, nombre_produits)) * 0.72
-    produits["prix_achat_ht"] = prix_achat.round(2)
+    prix_min, prix_max = produits["prix_min"].to_numpy(), produits["prix_max"].to_numpy()
+    prix_achat = (prix_min + (prix_max - prix_min) * aleatoire.beta(2, 3, nombre_produits)) * 0.72
     coefficient = aleatoire.uniform(1.55, 2.05, nombre_produits)
-    prix_conseille = prix_achat * coefficient * (1 + produits.taux_tva / 100)
+    prix_conseille = prix_achat * coefficient * (1 + produits["taux_tva"].to_numpy() / 100)
     # Prix « psychologiques » : 12,90 ; 12,99...
     centimes = aleatoire.choice([0.5, 0.9, 0.95, 0.99], size=nombre_produits)
-    produits["prix_public_conseille_ttc"] = (np.floor(prix_conseille) + centimes).round(2)
+    prix_public_conseille = np.round(np.floor(prix_conseille) + centimes, 2)
     # Colis du laboratoire : plus le produit est cher, plus le colis est petit.
-    produits["unites_par_colis"] = np.where(prix_achat > 11, 6, np.where(prix_achat > 4.5, 12, 24))
-    produits["code_laboratoire"] = produits.marque.map(laboratoire_de_la_marque)
+    unites_par_colis = np.where(prix_achat > 11, 6, np.where(prix_achat > 4.5, 12, 24))
     # Popularité des petits vendeurs : la loi log-normale donne beaucoup de produits à moins d'1 vente par semaine.
     # Elle reste sous 3 ventes par semaine.
     popularite = aleatoire.lognormal(mean=-3.75, sigma=1.05, size=nombre_produits)
     plafond_petits_vendeurs = PLAFOND_SEMAINE_PETITS_VENDEURS * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
     ventes_moyennes_jour = np.clip(popularite, 0.003, plafond_petits_vendeurs)
     # Gros vendeurs : les best-sellers d'abord, puis les produits les plus populaires.
-    est_best_seller = produits.libelle.str.contains(MOTS_BEST_SELLERS).to_numpy()
+    est_best_seller = produits["libelle"].str.contains(MOTS_BEST_SELLERS).to_numpy()
     # Le nombre de gros vendeurs suit la taille de l'assortiment, pas celle du catalogue :
     # sinon, un grand catalogue remplirait chaque pharmacie de gros vendeurs et gonflerait ses ventes.
     # Réglages V3 (2 000 produits, 1 500 par pharmacie) : 400 gros vendeurs, comme avant.
@@ -280,12 +284,19 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
     ventes_semaine_visees = aleatoire.uniform(VENTES_SEMAINE_MINIMUM, VENTES_SEMAINE_MAXIMUM, nombre_gros_vendeurs)
     ventes_moyennes_jour[positions_gros_vendeurs] = ventes_semaine_visees * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
     # La simulation travaille en lignes de vente par jour ouvert.
-    produits["ventes_moyennes_jour"] = ventes_moyennes_jour.round(5)
-    produits["date_creation"] = parametres.date_debut - dt.timedelta(days=400)
-    return produits.drop(columns=["prix_min", "prix_max"])
+    return produits.select(
+        pl.Series("code_produit", [code_produit(numero + 1) for numero in range(nombre_produits)]),
+        pl.Series("code_ean13", codes_ean13),
+        "categorie", "taux_tva", "marque", "libelle", "contenance",
+        pl.Series("prix_achat_ht", np.round(prix_achat, 2)),
+        pl.Series("prix_public_conseille_ttc", prix_public_conseille),
+        pl.Series("unites_par_colis", unites_par_colis),
+        code_laboratoire=pl.col("marque").replace_strict(laboratoire_de_la_marque, return_dtype=pl.String),
+        ventes_moyennes_jour=pl.Series(np.round(ventes_moyennes_jour, 5)),
+        date_creation=pl.lit(parametres.date_debut - dt.timedelta(days=400)))
 
 
-def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator) -> pd.DataFrame:
+def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator) -> pl.DataFrame:
     """Une ligne par pharmacie, avec sa taille et son nombre d'emplacements."""
     noms_tailles = list(TAILLES)
     probabilites_taille = [TAILLES[taille][0] for taille in noms_tailles]
@@ -318,26 +329,27 @@ def construire_pharmacies(parametres: Parametres, aleatoire: np.random.Generator
         # En dernier : les autres pharmacies gardent exactement les mêmes données.
         lignes.append((CODE_PHARMACIE_TEST_VARIABLE, "Pharmacie TEST variations connues", "00000", "Ville-Test", "Test",
                        "quartier", "moyenne", 150, 4, 1, "GRS01", 1.0, 1.0, True))
-    return pd.DataFrame(lignes, columns=[
+    return pl.DataFrame(lignes, orient="row", schema=[
         "code_pharmacie", "nom_pharmacie", "code_postal", "ville", "region", "typologie", "taille", "surface_m2",
         "nombre_tetes_de_gondole", "nombre_vitrines", "code_grossiste_principal", "facteur_volume", "indice_prix",
         "est_pharmacie_test"])
 
 
-def construire_emplacements(pharmacies: pd.DataFrame) -> pd.DataFrame:
+def construire_emplacements(pharmacies: pl.DataFrame) -> pl.DataFrame:
     """Têtes de gondole et vitrines de chaque pharmacie."""
     lignes = []
-    for pharmacie in pharmacies.itertuples():
-        for numero in range(1, pharmacie.nombre_tetes_de_gondole + 1):
-            lignes.append((f"{pharmacie.code_pharmacie}-TG{numero:02d}", pharmacie.code_pharmacie, "TETE_DE_GONDOLE",
+    for pharmacie in pharmacies.iter_rows(named=True):
+        code_pharmacie = pharmacie["code_pharmacie"]
+        for numero in range(1, pharmacie["nombre_tetes_de_gondole"] + 1):
+            lignes.append((f"{code_pharmacie}-TG{numero:02d}", code_pharmacie, "TETE_DE_GONDOLE",
                            f"Tête de gondole {numero}"))
-        for numero in range(1, pharmacie.nombre_vitrines + 1):
-            lignes.append((f"{pharmacie.code_pharmacie}-VIT{numero:02d}", pharmacie.code_pharmacie, "VITRINE",
-                           f"Vitrine {numero}"))
-    return pd.DataFrame(lignes, columns=["code_emplacement", "code_pharmacie", "type_emplacement", "libelle_emplacement"])
+        for numero in range(1, pharmacie["nombre_vitrines"] + 1):
+            lignes.append((f"{code_pharmacie}-VIT{numero:02d}", code_pharmacie, "VITRINE", f"Vitrine {numero}"))
+    return pl.DataFrame(lignes, schema=["code_emplacement", "code_pharmacie", "type_emplacement", "libelle_emplacement"],
+                        orient="row")
 
 
-def choisir_assortiments(nombre_pharmacies: int, produits: pd.DataFrame, parametres: Parametres,
+def choisir_assortiments(nombre_pharmacies: int, produits: pl.DataFrame, parametres: Parametres,
                          aleatoire: np.random.Generator) -> list[np.ndarray]:
     """Pour chaque pharmacie : les positions des produits référencés, triées.
 
@@ -345,7 +357,7 @@ def choisir_assortiments(nombre_pharmacies: int, produits: pd.DataFrame, paramet
     2. Le reste de l'assortiment est tiré parmi les petits vendeurs, en favorisant les plus populaires.
     Ainsi, les ventes d'une pharmacie ne dépendent pas de la taille du catalogue.
     """
-    ventes = produits.ventes_moyennes_jour.to_numpy()
+    ventes = produits["ventes_moyennes_jour"].to_numpy()
     seuil_gros_vendeur = VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE * 0.999
     positions_gros_vendeurs = np.flatnonzero(ventes >= seuil_gros_vendeur)
     positions_petits_vendeurs = np.flatnonzero(ventes < seuil_gros_vendeur)
@@ -367,45 +379,45 @@ def choisir_assortiments(nombre_pharmacies: int, produits: pd.DataFrame, paramet
     return assortiments
 
 
-def construire_tarifs_pharmacie(pharmacie, produits: pd.DataFrame, positions: np.ndarray, annees: list[int],
-                                aleatoire: np.random.Generator) -> pd.DataFrame:
+def construire_tarifs_pharmacie(pharmacie: dict, produits: pl.DataFrame, positions: np.ndarray, annees: list[int],
+                                aleatoire: np.random.Generator) -> pl.DataFrame:
     """Prix de vente TTC libres d'une pharmacie, par produit, revus chaque 1er janvier.
 
     Calculés pharmacie par pharmacie : la mémoire reste la même, quel que soit le nombre de pharmacies.
     """
-    prix_conseille = produits.prix_public_conseille_ttc.to_numpy()[positions]
-    if pharmacie.est_pharmacie_test:
+    prix_conseille = produits["prix_public_conseille_ttc"].to_numpy()[positions]
+    if pharmacie["est_pharmacie_test"]:
         ecart_produit = np.ones(len(positions))
     else:
         ecart_produit = aleatoire.uniform(0.95, 1.05, len(positions))
-    prix_courant = prix_conseille * pharmacie.indice_prix * ecart_produit
+    prix_courant = prix_conseille * pharmacie["indice_prix"] * ecart_produit
     morceaux = []
     for rang_annee, annee in enumerate(annees):
-        if rang_annee > 0 and not pharmacie.est_pharmacie_test:
+        if rang_annee > 0 and not pharmacie["est_pharmacie_test"]:
             # Hausse annuelle de 1 à 3 %.
             prix_courant = prix_courant * aleatoire.uniform(1.01, 1.03, len(positions))
-        morceaux.append(pd.DataFrame({
-            "code_pharmacie": pharmacie.code_pharmacie,
-            "code_produit": produits.code_produit.to_numpy()[positions],
+        morceaux.append(pl.DataFrame({
+            "code_pharmacie": pharmacie["code_pharmacie"],
+            "code_produit": produits["code_produit"][positions],
             "annee": annee,
             "prix_vente_ttc": np.round(prix_courant, 2),
         }))
-    return pd.concat(morceaux, ignore_index=True)
+    return pl.concat(morceaux)
 
 
-def construire_conditions_unites_gratuites(produits: pd.DataFrame, parametres: Parametres,
-                                           aleatoire: np.random.Generator) -> pd.DataFrame:
+def construire_conditions_unites_gratuites(produits: pl.DataFrame, parametres: Parametres,
+                                           aleatoire: np.random.Generator) -> pl.DataFrame:
     """Offres des laboratoires : X unités gratuites par palier commandé.
 
     Environ 60 % des produits ont une offre. Elle ne vaut qu'en commande directe.
     """
     avec_offre = aleatoire.random(len(produits)) < 0.60
-    produits_avec_offre = produits[avec_offre]
-    palier = produits_avec_offre.unites_par_colis.to_numpy()
+    produits_avec_offre = produits.filter(avec_offre)
+    palier = produits_avec_offre["unites_par_colis"].to_numpy()
     unites_gratuites = np.maximum(1, palier // aleatoire.choice([4, 6, 12], size=len(produits_avec_offre)))
-    return pd.DataFrame({
-        "code_fournisseur": produits_avec_offre.code_laboratoire.to_numpy(),
-        "code_produit": produits_avec_offre.code_produit.to_numpy(),
+    return pl.DataFrame({
+        "code_fournisseur": produits_avec_offre["code_laboratoire"],
+        "code_produit": produits_avec_offre["code_produit"],
         "quantite_palier": palier,
         "unites_gratuites_par_palier": unites_gratuites,
         "date_debut_validite": parametres.date_debut - dt.timedelta(days=60),
@@ -413,25 +425,30 @@ def construire_conditions_unites_gratuites(produits: pd.DataFrame, parametres: P
     })
 
 
-def construire_ruptures_fournisseurs(produits: pd.DataFrame, parametres: Parametres,
-                                     aleatoire: np.random.Generator) -> pd.DataFrame:
+# Colonnes et types de la table des ruptures.
+COLONNES_RUPTURES = {"code_rupture": pl.String, "code_produit": pl.String, "code_fournisseur": pl.String,
+                     "date_debut": pl.Date, "date_fin": pl.Date, "motif": pl.String}
+
+
+def construire_ruptures_fournisseurs(produits: pl.DataFrame, parametres: Parametres,
+                                     aleatoire: np.random.Generator) -> pl.DataFrame:
     """Périodes où le laboratoire ne peut pas livrer un produit."""
     motifs = ["Tension d'approvisionnement matière première", "Incident de production", "Rappel de lot",
               "Changement de formule", "Forte demande nationale"]
     lignes = []
-    for produit in produits.itertuples():
+    for code_du_produit, code_laboratoire in zip(produits["code_produit"], produits["code_laboratoire"]):
         nombre_ruptures = aleatoire.choice([0, 1, 2], p=[0.93, 0.06, 0.01])
         for _rupture in range(nombre_ruptures):
             jour_debut = int(aleatoire.integers(0, parametres.nombre_jours - 10))
             duree_jours = int(aleatoire.integers(7, 61))
             date_debut = parametres.date_debut + dt.timedelta(days=jour_debut)
             date_fin = min(parametres.date_fin, date_debut + dt.timedelta(days=duree_jours - 1))
-            lignes.append((produit.code_produit, produit.code_laboratoire, date_debut, date_fin,
+            lignes.append((code_du_produit, code_laboratoire, date_debut, date_fin,
                            motifs[int(aleatoire.integers(len(motifs)))]))
-    ruptures = pd.DataFrame(lignes, columns=["code_produit", "code_fournisseur", "date_debut", "date_fin", "motif"])
-    ruptures = ruptures.sort_values(["date_debut", "code_produit"]).reset_index(drop=True)
-    ruptures.insert(0, "code_rupture", [f"RUP{numero + 1:05d}" for numero in range(len(ruptures))])
-    return ruptures
+    # Numérotées par date de début, puis par produit.
+    lignes.sort(key=lambda ligne: (ligne[2], ligne[0]))
+    return pl.DataFrame([(f"RUP{numero:05d}", *ligne) for numero, ligne in enumerate(lignes, start=1)],
+                        schema=COLONNES_RUPTURES, orient="row")
 
 
 def choisir_ruptures_subies(jour_debut: np.ndarray, jour_fin: np.ndarray, position_produit: np.ndarray,

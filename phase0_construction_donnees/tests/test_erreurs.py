@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import shutil
 
-import pandas as pd
+import polars as pl
 import pytest
 
 import construire_donnees
@@ -30,26 +30,26 @@ def lire_lignes(chemin):
 
 def test_tous_les_types_presents(jeu_avec_erreurs):
     _dossier, journal = jeu_avec_erreurs
-    assert set(journal.type_erreur) == TYPES_ATTENDUS
-    assert set(journal.action_attendue) == {"REJETER", "CORRIGER", "ISOLER", "GARDER"}
+    assert set(journal["type_erreur"]) == TYPES_ATTENDUS
+    assert set(journal["action_attendue"]) == {"REJETER", "CORRIGER", "ISOLER", "GARDER"}
 
 
 def test_journal_ecrit(jeu_avec_erreurs):
     dossier, journal = jeu_avec_erreurs
-    relu = pd.read_csv(dossier / "_verite_terrain" / FICHIER_JOURNAL, sep=";", keep_default_na=False)
-    assert len(relu) == len(journal)
-    assert relu.code_erreur.is_unique
+    relu = pl.read_csv(dossier / "_verite_terrain" / FICHIER_JOURNAL, separator=";", infer_schema=False).fill_null("")
+    assert relu.equals(journal)
+    assert relu["code_erreur"].is_unique().all()
 
 
 def test_on_retrouve_le_jeu_propre(jeu_essai, jeu_avec_erreurs):
     """En défaisant le journal à l'envers, chaque fichier redevient identique à l'original."""
     dossier, journal = jeu_avec_erreurs
-    for nom_fichier, erreurs_du_fichier in journal.groupby("fichier"):
+    for (nom_fichier,), erreurs_du_fichier in journal.group_by("fichier", maintain_order=True):
         lignes = lire_lignes(dossier / nom_fichier)
-        for erreur in reversed(list(erreurs_du_fichier.itertuples())):
-            position = lignes.index(erreur.ligne_injectee)
-            if erreur.ligne_origine:
-                lignes[position] = erreur.ligne_origine        # valeur modifiée : on remet l'origine
+        for erreur in reversed(erreurs_du_fichier.to_dicts()):
+            position = lignes.index(erreur["ligne_injectee"])
+            if erreur["ligne_origine"]:
+                lignes[position] = erreur["ligne_origine"]        # valeur modifiée : on remet l'origine
             else:
                 del lignes[position]                           # ligne ajoutée : on la retire
         assert lignes == lire_lignes(jeu_essai / nom_fichier), nom_fichier
@@ -57,7 +57,7 @@ def test_on_retrouve_le_jeu_propre(jeu_essai, jeu_avec_erreurs):
 
 def test_fichiers_non_touches_identiques(jeu_essai, jeu_avec_erreurs):
     dossier, journal = jeu_avec_erreurs
-    fichiers_touches = set(journal.fichier)
+    fichiers_touches = set(journal["fichier"])
     for fichier_origine in jeu_essai.rglob("*.csv"):
         relatif = fichier_origine.relative_to(jeu_essai).as_posix()
         if relatif not in fichiers_touches:
@@ -66,7 +66,7 @@ def test_fichiers_non_touches_identiques(jeu_essai, jeu_avec_erreurs):
 
 def test_pharmacies_test_jamais_abimees(jeu_avec_erreurs):
     _dossier, journal = jeu_avec_erreurs
-    assert not journal.ligne_injectee.str.contains("PH0000|PH9999|PR600").any()
+    assert not journal["ligne_injectee"].str.contains("PH0000|PH9999|PR600").any()
 
 
 def test_pas_de_double_injection(jeu_avec_erreurs):
@@ -79,7 +79,7 @@ def test_multiplicateur(jeu_essai, tmp_path):
     copie = tmp_path / "jeu"
     shutil.copytree(jeu_essai, copie)
     journal_double = injecter_erreurs(copie, multiplicateur=2.0, graine=7)
-    assert (journal_double.type_erreur == "DOUBLON_EXACT").sum() == 80
+    assert (journal_double["type_erreur"] == "DOUBLON_EXACT").sum() == 80
 
 
 def test_multiplicateur_hors_bornes_refuse(tmp_path):

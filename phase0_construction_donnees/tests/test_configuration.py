@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 import numpy as np
+import polars as pl
 import pytest
 
 import construire_donnees
@@ -90,7 +91,7 @@ def test_fourchettes_de_tetes_de_gondole_respectees():
     fourchettes = {"petite": (2, 2), "moyenne": (5, 5), "grande": (9, 10)}
     parametres = Parametres(nombre_pharmacies=60, tetes_de_gondole_par_taille=fourchettes)
     pharmacies = referentiels.construire_pharmacies(parametres, np.random.default_rng(4))
-    pharmacies = pharmacies[~pharmacies.est_pharmacie_test]
-    for ligne in pharmacies.itertuples():
-        minimum, maximum = fourchettes[ligne.taille]
-        assert minimum <= ligne.nombre_tetes_de_gondole <= maximum
+    pharmacies = pharmacies.filter(~pl.col("est_pharmacie_test"))
+    for pharmacie in pharmacies.iter_rows(named=True):
+        minimum, maximum = fourchettes[pharmacie["taille"]]
+        assert minimum <= pharmacie["nombre_tetes_de_gondole"] <= maximum

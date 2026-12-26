@@ -23,8 +23,9 @@ import unicodedata
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
+from .ecriture import preparer_pour_csv
 from .parametres import (CODES_PHARMACIES_TEST, PREMIER_NUMERO_PRODUIT_INVENTE, PREMIER_NUMERO_PRODUIT_TEST,
                          code_produit as fabriquer_code_produit)
 
@@ -67,6 +68,11 @@ class FichierCsv:
             ecrivain = csv.writer(fichier, delimiter=";", lineterminator="\n")
             ecrivain.writerow(self.colonnes)
             ecrivain.writerows(self.lignes)
+
+
+# Colonnes du journal des erreurs, toutes en texte.
+COLONNES_JOURNAL = ("code_erreur", "famille", "type_erreur", "action_attendue", "fichier", "description", "ligne_origine",
+                    "ligne_injectee")
 
 
 def en_texte(ligne: list[str]) -> str:
@@ -155,12 +161,11 @@ class Injecteur:
         nombre = min(nombre, len(numeros))
         return sorted(self.aleatoire.choice(numeros, size=nombre, replace=False).tolist()) if nombre else []
 
-    def enregistrer_tout(self) -> pd.DataFrame:
+    def enregistrer_tout(self) -> pl.DataFrame:
         for fichier in self.fichiers.values():
             fichier.enregistrer()
-        journal = pd.DataFrame(self.journal, columns=["code_erreur", "famille", "type_erreur", "action_attendue", "fichier",
-                                                      "description", "ligne_origine", "ligne_injectee"])
-        journal.to_csv(self.dossier / "_verite_terrain" / FICHIER_JOURNAL, sep=";", index=False, encoding="utf-8")
+        journal = pl.DataFrame(self.journal, schema={colonne: pl.String for colonne in COLONNES_JOURNAL})
+        preparer_pour_csv(journal).write_csv(self.dossier / "_verite_terrain" / FICHIER_JOURNAL, separator=";")
         return journal
 
     # ------------------------------------------------------------------
@@ -369,7 +374,7 @@ class Injecteur:
             self.noter("STOCK_NEGATIF", "metier", "REJETER", fichier, "stock négatif à l'inventaire", origine, injectee)
 
 
-def injecter_erreurs(dossier: Path, multiplicateur: float = 1.0, graine: int = 42) -> pd.DataFrame:
+def injecter_erreurs(dossier: Path, multiplicateur: float = 1.0, graine: int = 42) -> pl.DataFrame:
     """Abîme le jeu construit dans dossier et renvoie le journal des erreurs."""
     if not 0 < multiplicateur <= 20:
         raise ValueError("le multiplicateur d'erreurs doit être entre 0 et 20")

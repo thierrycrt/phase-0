@@ -8,10 +8,11 @@ L'effet réel de chaque diffusion est rangé à part, dans _verite_terrain.
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 from .calendrier import facteur_saisonnier
 from .parametres import Parametres
@@ -59,10 +60,20 @@ def jour_annee(parametres: Parametres, numero_jour: int) -> int:
     return (parametres.date_debut + dt.timedelta(days=numero_jour)).timetuple().tm_yday
 
 
-def construire_campagnes(produits: pd.DataFrame, parametres: Parametres,
-                         aleatoire: np.random.Generator) -> pd.DataFrame:
+# Colonnes et types de la table des campagnes, sans le code.
+COLONNES_CAMPAGNES = {"date_debut": pl.Date, "date_fin": pl.Date, "nombre_semaines": pl.Int64, "categorie": pl.String,
+                      "marque": pl.String, "libelle_campagne": pl.String, "codes_produits": pl.String}
+
+
+def marques_les_plus_presentes(produits: pl.DataFrame) -> list[str]:
+    """Les marques, de la plus présente à la moins présente. À égalité, la première rencontrée passe avant."""
+    return [marque for marque, _nombre in Counter(produits["marque"]).most_common()]
+
+
+def construire_campagnes(produits: pl.DataFrame, parametres: Parametres,
+                         aleatoire: np.random.Generator) -> pl.DataFrame:
     """Campagnes nationales : mêmes dates et mêmes produits pour toutes les pharmacies qui participent."""
-    categories = produits.categorie.unique()
+    categories = produits["categorie"].unique(maintain_order=True).to_list()
     lignes = []
     for lundi in numeros_des_lundis(parametres):
         # Une campagne démarre environ une semaine sur deux.
@@ -72,12 +83,15 @@ def construire_campagnes(produits: pd.DataFrame, parametres: Parametres,
         jour_milieu = np.array([jour_annee(parametres, lundi + 14)])
         poids = np.array([facteur_saisonnier(categorie, jour_milieu)[0] ** 2 for categorie in categories])
         categorie = categories[int(aleatoire.choice(len(categories), p=poids / poids.sum()))]
-        produits_categorie = produits[produits.categorie == categorie]
-        marques_principales = produits_categorie.marque.value_counts().index
+        produits_categorie = produits.filter(pl.col("categorie") == categorie)
+        marques_principales = marques_les_plus_presentes(produits_categorie)
         marque = marques_principales[int(aleatoire.integers(min(4, len(marques_principales))))]
-        candidats = produits_categorie[produits_categorie.marque == marque].nlargest(8, "ventes_moyennes_jour")
+        candidats = (produits_categorie.filter(pl.col("marque") == marque)
+                     .sort("ventes_moyennes_jour", descending=True, maintain_order=True).head(8))
         nombre_produits = int(min(len(candidats), aleatoire.integers(2, 6)))
-        produits_choisis = candidats.sample(nombre_produits, random_state=int(aleatoire.integers(2**31)))
+        # Même tirage que la première version du projet : la même graine donne toujours les mêmes campagnes.
+        tirage = np.random.RandomState(int(aleatoire.integers(2**31)))
+        produits_choisis = candidats[tirage.choice(len(candidats), size=nombre_produits, replace=False)]
         nombre_semaines = int(aleatoire.integers(2, 5))
         date_debut = parametres.date_debut + dt.timedelta(days=lundi)
         lignes.append({
@@ -87,12 +101,10 @@ def construire_campagnes(produits: pd.DataFrame, parametres: Parametres,
             "categorie": categorie,
             "marque": marque,
             "libelle_campagne": f"{marque} - {categorie} {date_debut:%m/%Y}",
-            "codes_produits": " ".join(produits_choisis.code_produit),
+            "codes_produits": " ".join(produits_choisis["code_produit"]),
         })
-    campagnes = pd.DataFrame(lignes, columns=["date_debut", "date_fin", "nombre_semaines", "categorie", "marque",
-                                              "libelle_campagne", "codes_produits"])
-    campagnes.insert(0, "code_campagne", [f"CAMP{numero + 1:03d}" for numero in range(len(campagnes))])
-    return campagnes
+    codes_campagnes = pl.Series("code_campagne", [f"CAMP{numero + 1:03d}" for numero in range(len(lignes))], dtype=pl.String)
+    return pl.DataFrame(lignes, schema=COLONNES_CAMPAGNES).insert_column(0, codes_campagnes)
 
 
 def tirer_effet_reel(categorie: str, est_tete_de_gondole: bool, en_campagne: bool,
@@ -111,31 +123,31 @@ def tirer_effet_reel(categorie: str, est_tete_de_gondole: bool, en_campagne: boo
     return round(float(np.clip(effet, 1.05, 2.0)), 3)
 
 
-def planning_pharmacie(taille: str, emplacements: pd.DataFrame, positions_assortiment: np.ndarray,
-                       produits: pd.DataFrame, campagnes: pd.DataFrame, parametres: Parametres,
+def planning_pharmacie(taille: str, emplacements: pl.DataFrame, positions_assortiment: np.ndarray,
+                       produits: pl.DataFrame, campagnes: pl.DataFrame, parametres: Parametres,
                        aleatoire: np.random.Generator) -> PlanningPharmacie:
     """Planning des diffusions d'une pharmacie : campagnes nationales puis choix du pharmacien."""
     planning = PlanningPharmacie()
-    position_du_code = {code: position for position, code in enumerate(produits.code_produit)}
-    categories = produits.categorie.to_numpy()
-    ventes_moyennes = produits.ventes_moyennes_jour.to_numpy()
-    unites_par_colis = produits.unites_par_colis.to_numpy()
+    position_du_code = {code: position for position, code in enumerate(produits["code_produit"])}
+    categories = produits["categorie"].to_numpy()
+    ventes_moyennes = produits["ventes_moyennes_jour"].to_numpy()
+    unites_par_colis = produits["unites_par_colis"].to_numpy()
     est_dans_assortiment = np.zeros(len(produits), dtype=bool)
     est_dans_assortiment[positions_assortiment] = True
 
     # Les grandes pharmacies participent plus souvent aux campagnes.
     probabilite_participation = {"petite": 0.20, "moyenne": 0.30, "grande": 0.45}[taille]
-    type_emplacement = dict(zip(emplacements.code_emplacement, emplacements.type_emplacement))
-    premier_jour_libre = {code: 0 for code in emplacements.code_emplacement}
+    type_emplacement = dict(zip(emplacements["code_emplacement"], emplacements["type_emplacement"]))
+    premier_jour_libre = {code: 0 for code in emplacements["code_emplacement"]}
     campagnes_par_jour: dict[int, list] = {}
-    for campagne in campagnes.itertuples():
-        numero_jour = (campagne.date_debut - parametres.date_debut).days
+    for campagne in campagnes.iter_rows(named=True):
+        numero_jour = (campagne["date_debut"] - parametres.date_debut).days
         campagnes_par_jour.setdefault(numero_jour, []).append(campagne)
 
     for lundi in numeros_des_lundis(parametres):
         # 1) Campagnes nationales qui démarrent ce lundi.
         for campagne in campagnes_par_jour.get(lundi, []):
-            positions = [position_du_code[code] for code in campagne.codes_produits.split()
+            positions = [position_du_code[code] for code in campagne["codes_produits"].split()
                          if est_dans_assortiment[position_du_code[code]]]
             if not positions or aleatoire.random() > probabilite_participation:
                 continue
@@ -147,21 +159,21 @@ def planning_pharmacie(taille: str, emplacements: pd.DataFrame, positions_assort
             vitrines_libres = [code for code in emplacements_libres if type_emplacement[code] == "VITRINE"]
             if vitrines_libres and aleatoire.random() < 0.4:
                 emplacements_choisis.append(vitrines_libres[0])
-            jour_fin = min(lundi + 7 * campagne.nombre_semaines - 1, parametres.nombre_jours - 1)
+            jour_fin = min(lundi + 7 * campagne["nombre_semaines"] - 1, parametres.nombre_jours - 1)
             for code_emplacement in emplacements_choisis:
                 premier_jour_libre[code_emplacement] = jour_fin + 1
                 est_tete = type_emplacement[code_emplacement] == "TETE_DE_GONDOLE"
                 for position in positions:
                     planning.diffusions.append(Diffusion(
                         code_emplacement, type_emplacement[code_emplacement], position, lundi, jour_fin,
-                        campagne.nombre_semaines, campagne.code_campagne,
+                        campagne["nombre_semaines"], campagne["code_campagne"],
                         tirer_effet_reel(categories[position], est_tete, True, aleatoire)))
             # Une fois sur deux, le laboratoire offre des unités avant le lancement.
             if aleatoire.random() < 0.5:
                 for position in positions:
                     planning.dotations.append(Dotation(
                         position, max(0, lundi - int(aleatoire.integers(2, 7))),
-                        int(max(2, unites_par_colis[position] // 4)), campagne.code_campagne))
+                        int(max(2, unites_par_colis[position] // 4)), campagne["code_campagne"]))
 
         # 2) Choix du pharmacien sur les emplacements encore libres.
         # Il met en avant des produits qui se vendent bien en ce moment.

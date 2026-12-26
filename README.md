@@ -128,7 +128,7 @@ Sur un jeu avec erreurs, `controler_coherence.py` s'arrête avec le code 2 : le 
 
 ## Fichiers produits
 
-Format : CSV UTF-8, séparateur `;`, décimale `,`. Lecture : `pd.read_csv(fichier, sep=";", decimal=",")`.
+Format : CSV UTF-8, séparateur `;`, décimale `,`. Lecture : `polars.read_csv(fichier, separator=";", decimal_comma=True)`.
 
 | Dossier | Fichiers | Contenu |
 |---|---|---|

@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 
 def date_de_paques(annee: int) -> dt.date:
@@ -35,7 +35,7 @@ def jours_feries(annee: int) -> set[dt.date]:
     }
 
 
-def construire_calendrier(date_debut: dt.date, nombre_jours: int) -> pd.DataFrame:
+def construire_calendrier(date_debut: dt.date, nombre_jours: int) -> pl.DataFrame:
     """Une ligne par jour : date, ouverture, jour de la semaine, jour de l'année.
 
     La pharmacie est fermée le dimanche et les jours fériés.
@@ -44,21 +44,23 @@ def construire_calendrier(date_debut: dt.date, nombre_jours: int) -> pd.DataFram
     feries: set[dt.date] = set()
     for annee in {date.year for date in dates}:
         feries |= jours_feries(annee)
-    calendrier = pd.DataFrame({"date": dates})
-    calendrier["jour_semaine"] = [date.weekday() for date in dates]          # 0 = lundi
-    calendrier["jour_annee"] = [date.timetuple().tm_yday for date in dates]
-    calendrier["est_ouvert"] = [date.weekday() != 6 and date not in feries for date in dates]
-    calendrier["est_fin_de_mois"] = [(date + dt.timedelta(days=1)).day == 1 for date in dates]
-    calendrier["mois"] = [f"{date:%Y-%m}" for date in dates]
+    est_ouvert = [date.weekday() != 6 and date not in feries for date in dates]
     # Pour chaque jour : premier jour ouvert à partir de ce jour (utile pour les livraisons).
     prochain_jour_ouvert = np.full(nombre_jours, nombre_jours, dtype=np.int64)
     suivant = nombre_jours
     for numero_jour in range(nombre_jours - 1, -1, -1):
-        if calendrier["est_ouvert"].iat[numero_jour]:
+        if est_ouvert[numero_jour]:
             suivant = numero_jour
         prochain_jour_ouvert[numero_jour] = suivant
-    calendrier["prochain_jour_ouvert"] = prochain_jour_ouvert
-    return calendrier
+    return pl.DataFrame({
+        "date": dates,
+        "jour_semaine": [date.weekday() for date in dates],          # 0 = lundi
+        "jour_annee": [date.timetuple().tm_yday for date in dates],
+        "est_ouvert": est_ouvert,
+        "est_fin_de_mois": [(date + dt.timedelta(days=1)).day == 1 for date in dates],
+        "mois": [f"{date:%Y-%m}" for date in dates],
+        "prochain_jour_ouvert": prochain_jour_ouvert,
+    })
 
 
 # Saisonnalité par catégorie : (amplitude, jour de l'année du pic).

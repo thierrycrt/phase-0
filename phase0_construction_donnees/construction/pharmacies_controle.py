@@ -21,13 +21,14 @@ import datetime as dt
 from dataclasses import dataclass
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 from .mises_en_avant import Diffusion, PlanningPharmacie, numeros_des_lundis
 from .parametres import (CODE_PHARMACIE_TEST_FIXE, CODE_PHARMACIE_TEST_VARIABLE, PREMIER_NUMERO_PRODUIT_TEST,
                          Parametres, code_produit)
-from .referentiels import PREMIER_DEBUT_EAN_INTERNE, calculer_ean13
-from .simulation import STATUT_COMPLETE, STATUT_RUPTURE, ResultatPharmacie, mesurer_diffusions
+from .referentiels import COLONNES_RUPTURES, PREMIER_DEBUT_EAN_INTERNE, calculer_ean13
+from .simulation import (COLONNES_COMMANDES, COLONNES_DEMARQUE, COLONNES_DOTATIONS, STATUT_COMPLETE, STATUT_RUPTURE,
+                         ResultatPharmacie, mesurer_diffusions)
 
 # Les effets possibles. Un produit n'en a qu'un.
 EFFET_AUCUN = "AUCUN"
@@ -115,7 +116,7 @@ NOMBRE_PRODUITS_TEST = sum(len(produits) for produits in PRODUITS_PAR_PHARMACIE_
 # ----------------------------------------------------------------------
 # Référentiels.
 # ----------------------------------------------------------------------
-def construire_produits_test(parametres: Parametres) -> pd.DataFrame:
+def construire_produits_test(parametres: Parametres) -> pl.DataFrame:
     """Les produits des deux pharmacies test, avec les mêmes colonnes que le catalogue."""
     lignes = []
     for code_pharmacie, produits in PRODUITS_PAR_PHARMACIE_TEST.items():
@@ -130,11 +131,10 @@ def construire_produits_test(parametres: Parametres) -> pd.DataFrame:
                 "unites_par_colis": 1, "code_laboratoire": CODE_LABORATOIRE_TEST,
                 "ventes_moyennes_jour": float(produit.ventes_par_jour),
                 "date_creation": parametres.date_debut - dt.timedelta(days=400)})
-    produits_test = pd.DataFrame(lignes)
+    produits_test = pl.DataFrame(lignes)
     # Codes EAN internes, placés après ceux du catalogue : jamais deux fois le même.
     debuts_ean = PREMIER_DEBUT_EAN_INTERNE + 10_000_000 + np.arange(len(produits_test))
-    produits_test.insert(1, "code_ean13", calculer_ean13(debuts_ean))
-    return produits_test
+    return produits_test.insert_column(1, pl.Series("code_ean13", calculer_ean13(debuts_ean)))
 
 
 def positions_des_produits(code_pharmacie: str, position_premier_produit_test: int) -> np.ndarray:
@@ -147,7 +147,7 @@ def positions_des_produits(code_pharmacie: str, position_premier_produit_test: i
     raise ValueError(f"{code_pharmacie} n'est pas une pharmacie test")
 
 
-def construire_ruptures_test(produits_test: pd.DataFrame, parametres: Parametres, premier_numero: int) -> pd.DataFrame:
+def construire_ruptures_test(produits_test: pl.DataFrame, parametres: Parametres, premier_numero: int) -> pl.DataFrame:
     """Ruptures du laboratoire, à des dates connues, pour les produits de PH9999 en rupture.
 
     Une rupture commence toujours un lundi. Si la période est trop courte pour elle, elle n'existe pas.
@@ -155,7 +155,7 @@ def construire_ruptures_test(produits_test: pd.DataFrame, parametres: Parametres
     lundis = lundis_des_semaines_completes(parametres)
     lignes = []
     effets = [produit.effet for produits in PRODUITS_PAR_PHARMACIE_TEST.values() for produit in produits]
-    for code, effet in zip(produits_test.code_produit, effets):
+    for code, effet in zip(produits_test["code_produit"], effets):
         if effet == EFFET_RUPTURE_PASSEE:
             rang_debut = len(lundis) // 2
             duree_semaines = DUREE_RUPTURE_PASSEE_SEMAINES
@@ -176,7 +176,7 @@ def construire_ruptures_test(produits_test: pd.DataFrame, parametres: Parametres
                     else parametres.date_fin)
         lignes.append((f"RUP{premier_numero + len(lignes):05d}", code, CODE_LABORATOIRE_TEST, date_debut, date_fin,
                        MOTIF_RUPTURE_TEST))
-    return pd.DataFrame(lignes, columns=["code_rupture", "code_produit", "code_fournisseur", "date_debut", "date_fin", "motif"])
+    return pl.DataFrame(lignes, schema=COLONNES_RUPTURES, orient="row")
 
 
 def lundis_des_semaines_completes(parametres: Parametres) -> list[int]:
@@ -309,14 +309,14 @@ def simuler_pharmacie_test(code_pharmacie: str, positions: np.ndarray, planning:
             quantite_commandee = reduire_dernieres_commandes(quantite_commandee, jour, stock, demande, produits, parametres)
             quantite_livree = np.where(est_en_rupture[jour], 0, quantite_commandee)
             quantite_a_recevoir[jour + DELAI_LIVRAISON_JOURS] = quantite_livree
-            lignes_du_lundi = pd.DataFrame({
+            lignes_du_lundi = pl.DataFrame({
                 "jour": jour, "rang_produit": np.arange(len(produits)), "rang_fournisseur": rang_laboratoire,
                 "quantite_commandee": quantite_commandee, "unites_gratuites_prevues": 0,
                 "quantite_livree": quantite_livree, "unites_gratuites_livrees": 0,
                 "jour_livraison": jour + DELAI_LIVRAISON_JOURS,
-                "statut": np.where(est_en_rupture[jour], STATUT_RUPTURE, STATUT_COMPLETE)})
+                "statut": np.where(est_en_rupture[jour], STATUT_RUPTURE, STATUT_COMPLETE)}, schema=COLONNES_COMMANDES)
             # Un produit oublié n'a pas de ligne de commande.
-            lignes_commandes.append(lignes_du_lundi[lignes_du_lundi.quantite_commandee > 0])
+            lignes_commandes.append(lignes_du_lundi.filter(pl.col("quantite_commandee") > 0))
         # 2) Réception du jeudi, puis ventes, limitées au stock.
         stock += quantite_a_recevoir[jour]
         ventes[jour] = np.minimum(demande[jour], stock)
@@ -331,30 +331,29 @@ def simuler_pharmacie_test(code_pharmacie: str, positions: np.ndarray, planning:
             resultat.demande_perdue_par_mois.append((jour, demande_du_mois - ventes_du_mois))
 
     demande_perdue = demande[:nombre_jours] - ventes
-    resultat.ventes = lignes_non_nulles(ventes)
-    resultat.ventes.insert(2, "nombre_lignes", resultat.ventes.quantite)     # une unité par ligne
+    resultat.ventes = lignes_non_nulles(ventes).select(
+        "jour", "rang_produit", pl.col("quantite").alias("nombre_lignes"), "quantite")     # une unité par ligne
     resultat.manquants = lignes_non_nulles(demande_perdue)
-    resultat.demarque = pd.DataFrame(columns=["jour", "rang_produit", "quantite", "motif"])
-    resultat.dotations = pd.DataFrame(columns=["jour", "rang_produit", "quantite", "code_campagne"])
-    resultat.commandes = (pd.concat(lignes_commandes, ignore_index=True) if lignes_commandes
-                          else pd.DataFrame())
+    resultat.demarque = pl.DataFrame(schema=COLONNES_DEMARQUE)
+    resultat.dotations = pl.DataFrame(schema=COLONNES_DOTATIONS)
+    resultat.commandes = pl.concat([pl.DataFrame(schema=COLONNES_COMMANDES), *lignes_commandes])
     resultat.verite_diffusions = mesurer_diffusions(planning, rang_du_produit, demande_normale[:nombre_jours],
                                                     effet_des_diffusions[:nombre_jours], ventes, demande_perdue,
                                                     nombre_jours)
     return resultat
 
 
-def lignes_non_nulles(quantites: np.ndarray) -> pd.DataFrame:
+def lignes_non_nulles(quantites: np.ndarray) -> pl.DataFrame:
     """Transforme un tableau (jours, produits) en lignes, sans les zéros."""
     jours, rangs_produits = np.nonzero(quantites)
-    return pd.DataFrame({"jour": jours, "rang_produit": rangs_produits, "quantite": quantites[jours, rangs_produits]})
+    return pl.DataFrame({"jour": jours, "rang_produit": rangs_produits, "quantite": quantites[jours, rangs_produits]})
 
 
 # ----------------------------------------------------------------------
 # Vérité terrain : la demande exacte, semaine par semaine.
 # ----------------------------------------------------------------------
 def construire_demande_attendue(code_pharmacie: str, codes_produits: np.ndarray, planning: PlanningPharmacie,
-                                positions: np.ndarray, parametres: Parametres) -> pd.DataFrame:
+                                positions: np.ndarray, parametres: Parametres) -> pl.DataFrame:
     """Demande de chaque semaine entière, et des semaines qui suivent la fin des données.
 
     Après la fin des données, aucune mise en avant n'est prévue.
@@ -367,8 +366,8 @@ def construire_demande_attendue(code_pharmacie: str, codes_produits: np.ndarray,
     for diffusion in planning.diffusions:
         demande[diffusion.jour_debut:diffusion.jour_fin + 1,
                 rang_du_produit[diffusion.position_produit]] *= diffusion.effet_reel
-    morceaux = [pd.DataFrame({
+    morceaux = [pl.DataFrame({
         "code_pharmacie": code_pharmacie, "code_produit": codes_produits, "effet": [produit.effet for produit in produits],
         "semaine": parametres.date_debut + dt.timedelta(days=lundi),
         "quantite_attendue": np.rint(demande[lundi:lundi + 7].sum(axis=0)).astype(np.int64)}) for lundi in lundis]
-    return pd.concat(morceaux, ignore_index=True)
+    return pl.concat(morceaux)

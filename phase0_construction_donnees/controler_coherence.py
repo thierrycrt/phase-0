@@ -13,48 +13,65 @@ import argparse
 import sys
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
+import polars as pl
+
+# Types imposés : ces colonnes peuvent être vides, et Polars ne pourrait pas deviner leur type.
+TYPES_IMPOSES = {"code_campagne": pl.String, "motif_ecart": pl.String, "quantite": pl.Int64,
+                 "quantite_non_servie": pl.Int64, "quantite_perdue": pl.Int64, "quantite_recue": pl.Int64,
+                 "unites_gratuites_recues": pl.Int64, "quantite_commandee": pl.Int64}
+CLE_PRODUIT = ["code_pharmacie", "code_produit"]
+DIMANCHE = 7          # Polars compte les jours de 1 (lundi) à 7 (dimanche)
 
 
-def lire(dossier: Path, sous_dossier: str, motif: str) -> pd.DataFrame:
+def lire(dossier: Path, sous_dossier: str, motif: str) -> pl.DataFrame:
     """Lit et assemble tous les fichiers sous_dossier/motif (exemple : ventes/tickets_*.csv)."""
     fichiers = sorted((dossier / sous_dossier).glob(motif))
     if not fichiers:
-        return pd.DataFrame()
-    return pd.concat([pd.read_csv(fichier, sep=";", decimal=",", dtype={"code_campagne": str, "motif_ecart": str})
-                      for fichier in fichiers], ignore_index=True)
+        return pl.DataFrame()
+    # Le type de chaque colonne est deviné sur le fichier entier, pas seulement sur ses premières lignes.
+    tables = [pl.read_csv(fichier, separator=";", decimal_comma=True, schema_overrides=TYPES_IMPOSES,
+                          infer_schema_length=None) for fichier in fichiers]
+    # Un fichier sans ligne n'a pas de types fiables : on l'écarte s'il y en a d'autres.
+    tables_remplies = [table for table in tables if len(table)]
+    return pl.concat(tables_remplies or tables[:1], how="vertical_relaxed")
 
 
-def somme_par_produit(table: pd.DataFrame, colonne_date: str, colonne_quantite: str, date_limite: str) -> pd.Series:
+def somme_par_produit(table: pl.DataFrame, colonne_date: str, colonne_quantite: str, date_limite: str) -> pl.DataFrame:
     """Somme des quantités par (pharmacie, produit) jusqu'à date_limite incluse."""
-    if table.empty:
-        # Série vide, avec le même index que les autres : l'addition reste possible.
-        index_vide = pd.MultiIndex.from_arrays([[], []], names=["code_pharmacie", "code_produit"])
-        return pd.Series(index=index_vide, dtype=float)
-    avant = table[table[colonne_date] <= date_limite]
-    return avant.groupby(["code_pharmacie", "code_produit"])[colonne_quantite].sum()
+    if table.is_empty():
+        return pl.DataFrame(schema={"code_pharmacie": pl.String, "code_produit": pl.String, "quantite_totale": pl.Int64})
+    # Les dates sont au format AAAA-MM-JJ : l'ordre du texte est l'ordre des dates.
+    return (table.filter(pl.col(colonne_date) <= date_limite)
+            .group_by(CLE_PRODUIT).agg(quantite_totale=pl.col(colonne_quantite).sum()))
 
 
 def controle_equation_stock(dossier: Path) -> list[str]:
     """C01 : stock de fin de mois = stock initial + reçu + gratuit + dotations - vendu - démarque."""
     erreurs = []
-    stock_initial = lire(dossier, "stock", "stock_initial.csv").set_index(["code_pharmacie", "code_produit"]).quantite_en_stock
+    stock_initial = lire(dossier, "stock", "stock_initial.csv").select(*CLE_PRODUIT, stock_initial="quantite_en_stock")
     inventaires = lire(dossier, "stock", "inventaires_*.csv")
     lignes_ventes = lire(dossier, "ventes", "lignes_tickets_*.csv")
     receptions = lire(dossier, "achats", "lignes_reception_*.csv")
-    receptions["quantite_totale"] = receptions.quantite_recue + receptions.unites_gratuites_recues
+    receptions = receptions.with_columns(quantite_avec_gratuites=pl.col("quantite_recue") + pl.col("unites_gratuites_recues"))
     demarque = lire(dossier, "stock", "demarque.csv")
     dotations = lire(dossier, "stock", "dotations_gratuites.csv")
-    for date_inventaire, inventaire in inventaires.groupby("date_inventaire"):
-        stock_observe = inventaire.set_index(["code_pharmacie", "code_produit"]).quantite_en_stock
-        stock_calcule = (stock_initial
-                         .add(somme_par_produit(receptions, "date_reception", "quantite_totale", date_inventaire), fill_value=0)
-                         .add(somme_par_produit(dotations, "date_reception", "quantite", date_inventaire), fill_value=0)
-                         .sub(somme_par_produit(lignes_ventes, "date_vente", "quantite", date_inventaire), fill_value=0)
-                         .sub(somme_par_produit(demarque, "date_demarque", "quantite", date_inventaire), fill_value=0))
-        ecarts = stock_observe.sub(stock_calcule.reindex(stock_observe.index), fill_value=0)
-        nombre_ecarts = int((ecarts != 0).sum())
+    # Chaque mouvement de stock : son nom, sa table, sa date, sa quantité.
+    mouvements = [("recu", receptions, "date_reception", "quantite_avec_gratuites"),
+                  ("dotation", dotations, "date_reception", "quantite"),
+                  ("vendu", lignes_ventes, "date_vente", "quantite"),
+                  ("demarque", demarque, "date_demarque", "quantite")]
+    for date_inventaire in inventaires["date_inventaire"].unique().sort():
+        comparaison = (inventaires.filter(pl.col("date_inventaire") == date_inventaire)
+                       .join(stock_initial, on=CLE_PRODUIT, how="left"))
+        for nom_mouvement, table, colonne_date, colonne_quantite in mouvements:
+            sommes = somme_par_produit(table, colonne_date, colonne_quantite, date_inventaire)
+            comparaison = comparaison.join(sommes.rename({"quantite_totale": nom_mouvement}), on=CLE_PRODUIT, how="left")
+        # Un produit sans mouvement compte pour 0.
+        comparaison = comparaison.with_columns(
+            pl.col("stock_initial", "recu", "dotation", "vendu", "demarque").fill_null(0))
+        stock_calcule = (pl.col("stock_initial") + pl.col("recu") + pl.col("dotation")
+                         - pl.col("vendu") - pl.col("demarque"))
+        nombre_ecarts = len(comparaison.filter(pl.col("quantite_en_stock") != stock_calcule))
         if nombre_ecarts:
             erreurs.append(f"C01 {date_inventaire} : {nombre_ecarts} produits avec un écart de stock")
     return erreurs
@@ -63,43 +80,43 @@ def controle_equation_stock(dossier: Path) -> list[str]:
 def controle_stock_positif(dossier: Path) -> list[str]:
     """C02 : aucun stock négatif."""
     inventaires = lire(dossier, "stock", "inventaires_*.csv")
-    nombre_negatifs = int((inventaires.quantite_en_stock < 0).sum())
+    nombre_negatifs = len(inventaires.filter(pl.col("quantite_en_stock") < 0))
     return [f"C02 : {nombre_negatifs} stocks négatifs"] if nombre_negatifs else []
 
 
 def controle_tickets(dossier: Path) -> list[str]:
     """C03 : le montant d'un ticket = la somme de ses lignes."""
-    tickets = lire(dossier, "ventes", "tickets_*.csv").set_index("code_ticket")
+    tickets = lire(dossier, "ventes", "tickets_*.csv")
     lignes = lire(dossier, "ventes", "lignes_tickets_*.csv")
-    totaux = lignes.groupby("code_ticket").agg(montant_ttc=("montant_ttc", "sum"), nombre_lignes=("numero_ligne", "size"))
-    totaux = totaux.reindex(tickets.index)
+    totaux = lignes.group_by("code_ticket").agg(montant_des_lignes=pl.col("montant_ttc").sum(),
+                                                nombre_de_lignes_trouvees=pl.len())
+    comparaison = tickets.join(totaux, on="code_ticket", how="left")
     erreurs = []
-    if totaux.montant_ttc.isna().any():
+    if comparaison["montant_des_lignes"].has_nulls():
         erreurs.append("C03 : ticket sans ligne")
-    ecart_montant = (tickets.montant_ttc - totaux.montant_ttc).abs() > 0.011
-    if ecart_montant.any():
-        erreurs.append(f"C03 : {int(ecart_montant.sum())} tickets dont le montant ne correspond pas aux lignes")
-    if (tickets.nombre_lignes != totaux.nombre_lignes).any():
+    nombre_ecarts = len(comparaison.filter((pl.col("montant_ttc") - pl.col("montant_des_lignes")).abs() > 0.011))
+    if nombre_ecarts:
+        erreurs.append(f"C03 : {nombre_ecarts} tickets dont le montant ne correspond pas aux lignes")
+    if len(comparaison.filter(pl.col("nombre_lignes").ne_missing(pl.col("nombre_de_lignes_trouvees")))):
         erreurs.append("C03 : nombre de lignes incorrect")
     return erreurs
 
 
 def controle_prix_et_jours(dossier: Path) -> list[str]:
     """C04 : prix vendu = tarif de l'année ; pas de vente le dimanche ; produit référencé."""
-    lignes = lire(dossier, "ventes", "lignes_tickets_*.csv")
+    lignes = lire(dossier, "ventes", "lignes_tickets_*.csv").with_columns(pl.col("date_vente").str.to_date())
     tarifs = lire(dossier, "referentiels", "tarifs_vente.csv")
     assortiment = lire(dossier, "referentiels", "assortiment.csv")
-    lignes["annee"] = pd.to_datetime(lignes.date_vente).dt.year
-    avec_tarif = lignes.merge(tarifs, on=["code_pharmacie", "code_produit", "annee"], how="left")
+    avec_tarif = (lignes.with_columns(annee=pl.col("date_vente").dt.year().cast(pl.Int64))
+                  .join(tarifs, on=[*CLE_PRODUIT, "annee"], how="left"))
     erreurs = []
-    if avec_tarif.prix_vente_ttc.isna().any():
+    if avec_tarif["prix_vente_ttc"].has_nulls():
         erreurs.append("C04 : produit vendu sans tarif")
-    if (np.abs(avec_tarif.prix_unitaire_ttc - avec_tarif.prix_vente_ttc) > 0.001).any():
+    if len(avec_tarif.filter((pl.col("prix_unitaire_ttc") - pl.col("prix_vente_ttc")).abs() > 0.001)):
         erreurs.append("C04 : prix vendu différent du tarif")
-    if (pd.to_datetime(lignes.date_vente).dt.weekday == 6).any():
+    if len(lignes.filter(pl.col("date_vente").dt.weekday() == DIMANCHE)):
         erreurs.append("C04 : vente un dimanche")
-    references = set(zip(assortiment.code_pharmacie, assortiment.code_produit))
-    if not set(zip(lignes.code_pharmacie, lignes.code_produit)) <= references:
+    if len(lignes.join(assortiment, on=CLE_PRODUIT, how="anti")):
         erreurs.append("C04 : produit vendu hors assortiment")
     return erreurs
 
@@ -110,20 +127,20 @@ def controle_achats(dossier: Path) -> list[str]:
     receptions = lire(dossier, "achats", "lignes_reception_*.csv")
     commandes = lire(dossier, "achats", "commandes_*.csv")
     conditions = lire(dossier, "referentiels", "conditions_unites_gratuites.csv")
-    jointure = receptions.merge(lignes_commande, on=["code_commande", "numero_ligne", "code_produit"], how="left")
-    jointure = jointure.merge(commandes[["code_commande", "code_fournisseur"]], on="code_commande", how="left")
+    jointure = (receptions.join(lignes_commande, on=["code_commande", "numero_ligne", "code_produit"], how="left")
+                .join(commandes.select("code_commande", "code_fournisseur"), on="code_commande", how="left"))
     erreurs = []
-    if jointure.quantite_commandee.isna().any():
+    if jointure["quantite_commandee"].has_nulls():
         erreurs.append("C05 : réception sans ligne de commande")
-    if (jointure.quantite_recue > jointure.quantite_commandee).any():
+    if len(jointure.filter(pl.col("quantite_recue") > pl.col("quantite_commandee"))):
         erreurs.append("C05 : quantité reçue supérieure à la commande")
-    if (jointure.date_reception <= jointure.date_commande).any():
+    if len(jointure.filter(pl.col("date_reception") <= pl.col("date_commande"))):
         erreurs.append("C05 : réception avant ou le jour de la commande")
-    avec_offre = jointure.merge(conditions, on=["code_fournisseur", "code_produit"], how="left")
-    palier = avec_offre.quantite_palier.fillna(0)
-    attendu = np.where(palier > 0, avec_offre.quantite_recue // palier.replace(0, 1)
-                       * avec_offre.unites_gratuites_par_palier.fillna(0), 0)
-    if (avec_offre.unites_gratuites_recues != attendu).any():
+    # Sans offre du laboratoire, on n'attend aucune unité gratuite.
+    unites_attendues = pl.when(pl.col("quantite_palier") > 0).then(
+        pl.col("quantite_recue") // pl.col("quantite_palier") * pl.col("unites_gratuites_par_palier")).otherwise(0)
+    avec_offre = jointure.join(conditions, on=["code_fournisseur", "code_produit"], how="left")
+    if len(avec_offre.filter(pl.col("unites_gratuites_recues") != unites_attendues)):
         erreurs.append("C05 : unités gratuites différentes des conditions commerciales")
     return erreurs
 
@@ -131,9 +148,10 @@ def controle_achats(dossier: Path) -> list[str]:
 def controle_diffusions(dossier: Path) -> list[str]:
     """C06 : sur un emplacement, deux mises en avant successives ne se chevauchent pas."""
     diffusions = lire(dossier, "marketing", "diffusions.csv")
-    periodes = diffusions.drop_duplicates(["code_emplacement", "date_debut"]).sort_values(["code_emplacement", "date_debut"])
-    fin_precedente = periodes.groupby("code_emplacement").date_fin.shift()
-    chevauchements = int((periodes.date_debut <= fin_precedente).sum())
+    periodes = (diffusions.unique(["code_emplacement", "date_debut"], keep="first", maintain_order=True)
+                .sort("code_emplacement", "date_debut"))
+    fin_precedente = pl.col("date_fin").shift().over("code_emplacement")
+    chevauchements = len(periodes.filter(pl.col("date_debut") <= fin_precedente))
     return [f"C06 : {chevauchements} chevauchements"] if chevauchements else []
 
 
@@ -143,25 +161,28 @@ def controle_manquants(dossier: Path) -> list[str]:
     assortiment = lire(dossier, "referentiels", "assortiment.csv")
     verite = lire(dossier, "_verite_terrain", "demande_perdue_par_mois.csv")
     # Un petit jeu peut n'avoir aucune rupture : tables vides avec leurs colonnes.
-    if manquants.empty:
-        manquants = pd.DataFrame(columns=["code_pharmacie", "date_manquant", "code_produit", "quantite_non_servie"])
-    if verite.empty:
-        verite = pd.DataFrame(columns=["code_pharmacie", "mois", "code_produit", "quantite_perdue"])
+    if manquants.is_empty():
+        manquants = pl.DataFrame(schema={"code_pharmacie": pl.String, "date_manquant": pl.String,
+                                         "code_produit": pl.String, "quantite_non_servie": pl.Int64})
+    if verite.is_empty():
+        verite = pl.DataFrame(schema={"code_pharmacie": pl.String, "mois": pl.String,
+                                      "code_produit": pl.String, "quantite_perdue": pl.Int64})
     erreurs = []
-    if (manquants.quantite_non_servie <= 0).any():
+    if len(manquants.filter(pl.col("quantite_non_servie") <= 0)):
         erreurs.append("C07 : manquant avec une quantité nulle ou négative")
-    if (pd.to_datetime(manquants.date_manquant).dt.weekday == 6).any():
+    if len(manquants.filter(pl.col("date_manquant").str.to_date().dt.weekday() == DIMANCHE)):
         erreurs.append("C07 : manquant un dimanche")
-    references = set(zip(assortiment.code_pharmacie, assortiment.code_produit))
-    if not set(zip(manquants.code_pharmacie, manquants.code_produit)) <= references:
+    if len(manquants.join(assortiment, on=CLE_PRODUIT, how="anti")):
         erreurs.append("C07 : manquant hors assortiment")
     # Chaque unité perdue de la vérité terrain doit être notée dans les manquants.
-    manquants["mois"] = pd.to_datetime(manquants.date_manquant).dt.strftime("%Y-%m")
     cle = ["code_pharmacie", "mois", "code_produit"]
-    notes = manquants.groupby(cle).quantite_non_servie.sum()
-    attendus = verite.groupby(cle).quantite_perdue.sum()
-    comparaison = pd.concat([notes, attendus], axis=1).fillna(0)
-    nombre_ecarts = int((comparaison.quantite_non_servie != comparaison.quantite_perdue).sum())
+    # Le mois est le début de la date : 2025-06-15 -> 2025-06.
+    notes = (manquants.with_columns(mois=pl.col("date_manquant").str.head(7))
+             .group_by(cle).agg(pl.col("quantite_non_servie").sum()))
+    attendus = verite.group_by(cle).agg(pl.col("quantite_perdue").sum())
+    comparaison = notes.join(attendus, on=cle, how="full", coalesce=True)
+    nombre_ecarts = len(comparaison.filter(
+        pl.col("quantite_non_servie").fill_null(0) != pl.col("quantite_perdue").fill_null(0)))
     if nombre_ecarts:
         erreurs.append(f"C07 : {nombre_ecarts} produits-mois dont les manquants diffèrent de la demande perdue")
     return erreurs

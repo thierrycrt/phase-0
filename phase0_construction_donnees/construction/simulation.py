@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-import pandas as pd
+import polars as pl
 
 from .calendrier import POIDS_JOUR_SEMAINE, facteur_saisonnier
 from .mises_en_avant import PlanningPharmacie
@@ -33,6 +33,18 @@ EFFET_PREVU_VITRINE = 1.2
 UNITES_EN_PLUS_PAR_LIGNE = 0.12
 # Nombre de jours ajoutés au calendrier pour les livraisons après la fin de période.
 MARGE_LIVRAISON_JOURS = 60
+
+# Colonnes et types des tables de la simulation (utiles quand une table est vide).
+COLONNES_DEMARQUE = {"jour": pl.Int64, "rang_produit": pl.Int64, "quantite": pl.Int64, "motif": pl.String}
+COLONNES_DOTATIONS = {"jour": pl.Int64, "rang_produit": pl.Int64, "quantite": pl.Int64, "code_campagne": pl.String}
+COLONNES_COMMANDES = {
+    "jour": pl.Int64, "rang_produit": pl.Int64, "rang_fournisseur": pl.Int64, "quantite_commandee": pl.Int64,
+    "unites_gratuites_prevues": pl.Int64, "quantite_livree": pl.Int64, "unites_gratuites_livrees": pl.Int64,
+    "jour_livraison": pl.Int64, "statut": pl.String}
+COLONNES_VERITE_DIFFUSIONS = {
+    "demande_sans_diffusion": pl.Float64, "demande_supplementaire_attendue": pl.Float64,
+    "baisse_attendue_semaine_suivante": pl.Float64, "quantite_vendue_pendant": pl.Int64,
+    "demande_perdue_pendant": pl.Int64}
 
 
 @dataclass
@@ -52,14 +64,14 @@ class ProduitsPharmacie:
 class ResultatPharmacie:
     """Tout ce que la simulation produit pour une pharmacie."""
     stock_initial: np.ndarray = None
-    ventes: pd.DataFrame = None              # jour, rang_produit, nombre_lignes, quantite
-    demarque: pd.DataFrame = None            # jour, rang_produit, quantite, motif
-    commandes: pd.DataFrame = None           # une ligne par produit commandé
-    dotations: pd.DataFrame = None           # jour, rang_produit, quantite, code_campagne
-    manquants: pd.DataFrame = None           # jour, rang_produit, quantite : demande non servie, notée au comptoir
+    ventes: pl.DataFrame = None              # jour, rang_produit, nombre_lignes, quantite
+    demarque: pl.DataFrame = None            # jour, rang_produit, quantite, motif
+    commandes: pl.DataFrame = None           # une ligne par produit commandé
+    dotations: pl.DataFrame = None           # jour, rang_produit, quantite, code_campagne
+    manquants: pl.DataFrame = None           # jour, rang_produit, quantite : demande non servie, notée au comptoir
     inventaires: list = field(default_factory=list)          # (jour, stock de chaque produit)
     demande_perdue_par_mois: list = field(default_factory=list)  # (jour fin de mois, quantité perdue par produit)
-    verite_diffusions: pd.DataFrame = None
+    verite_diffusions: pl.DataFrame = None
     stock_cible_initial: np.ndarray = None
     code_fournisseur_habituel: np.ndarray = None
 
@@ -91,16 +103,16 @@ def calculer_effets_diffusions(planning: PlanningPharmacie, rang_du_produit: dic
 
 
 def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille: str,
-                      planning: PlanningPharmacie, positions_assortiment: np.ndarray, calendrier: pd.DataFrame,
+                      planning: PlanningPharmacie, positions_assortiment: np.ndarray, calendrier: pl.DataFrame,
                       nombre_jours: int, nombre_laboratoires: int, aleatoire: np.random.Generator) -> ResultatPharmacie:
     """Simule une pharmacie sur toute la période. Les produits sont repérés par leur rang dans l'assortiment."""
     nombre_produits = len(produits.ventes_moyennes_jour)
     rang_du_produit = {int(position): rang for rang, position in enumerate(positions_assortiment)}
-    jours_semaine = calendrier.jour_semaine.to_numpy()
-    jours_annee = calendrier.jour_annee.to_numpy()
-    est_ouvert = calendrier.est_ouvert.to_numpy()
-    est_fin_de_mois = calendrier.est_fin_de_mois.to_numpy()
-    prochain_jour_ouvert = calendrier.prochain_jour_ouvert.to_numpy()
+    jours_semaine = calendrier["jour_semaine"].to_numpy()
+    jours_annee = calendrier["jour_annee"].to_numpy()
+    est_ouvert = calendrier["est_ouvert"].to_numpy()
+    est_fin_de_mois = calendrier["est_fin_de_mois"].to_numpy()
+    prochain_jour_ouvert = calendrier["prochain_jour_ouvert"].to_numpy()
 
     # ------------------------------------------------------------------
     # Étape A : demande des clients.
@@ -177,14 +189,14 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
     dernier_jour_manquant = np.full(nombre_produits, -99)
 
     # Dotations : elles arrivent le premier jour ouvert à partir de la date prévue.
-    dotations = pd.DataFrame([
+    dotations = pl.DataFrame([
         {"jour": int(prochain_jour_ouvert[dotation.jour]), "rang_produit": rang_du_produit[dotation.position_produit],
          "quantite": dotation.quantite, "code_campagne": dotation.code_campagne}
-        for dotation in planning.dotations], columns=["jour", "rang_produit", "quantite", "code_campagne"])
-    dotations = dotations[dotations.jour < nombre_jours].sort_values("jour", kind="stable").reset_index(drop=True)
+        for dotation in planning.dotations], schema=COLONNES_DOTATIONS)
+    dotations = dotations.filter(pl.col("jour") < nombre_jours).sort("jour", maintain_order=True)
     quantite_dotation = np.zeros((nombre_jours, nombre_produits), dtype=np.int64)
-    np.add.at(quantite_dotation, (dotations.jour.to_numpy(dtype=np.int64), dotations.rang_produit.to_numpy(dtype=np.int64)),
-              dotations.quantite.to_numpy(dtype=np.int64))
+    np.add.at(quantite_dotation, (dotations["jour"].to_numpy(), dotations["rang_produit"].to_numpy()),
+              dotations["quantite"].to_numpy())
     resultat.dotations = dotations
 
     ventes_jour_produit = np.zeros((nombre_jours, nombre_produits), dtype=np.int64)
@@ -211,9 +223,10 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
             rangs_demarque = np.flatnonzero(aleatoire.random(nombre_produits) < probabilite_demarque)
             if len(rangs_demarque):
                 stock[rangs_demarque] -= 1
-                morceaux_demarque.append(pd.DataFrame({
+                morceaux_demarque.append(pl.DataFrame({
                     "jour": jour, "rang_produit": rangs_demarque, "quantite": 1,
-                    "motif": MOTIFS_DEMARQUE[aleatoire.choice(3, size=len(rangs_demarque), p=[0.5, 0.25, 0.25])]}))
+                    "motif": MOTIFS_DEMARQUE[aleatoire.choice(3, size=len(rangs_demarque), p=[0.5, 0.25, 0.25])]},
+                    schema=COLONNES_DEMARQUE))
 
             # 4) Commandes.
             numero_semaine = jour // 7
@@ -231,7 +244,7 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
                 jour_livraison = prochain_jour_ouvert[jour + delai_jours[rangs]]
                 en_rupture = produits.est_en_rupture[jour, rangs]
                 quantite_livree = np.where(en_rupture, 0, quantite_commandee)
-                statut = np.where(en_rupture, STATUT_RUPTURE, STATUT_COMPLETE).astype(object)
+                statut = np.where(en_rupture, STATUT_RUPTURE, STATUT_COMPLETE)
                 # Livraison partielle occasionnelle en direct labo.
                 est_partielle = (~en_rupture) & est_direct[rangs] & (aleatoire.random(len(rangs)) < 0.015)
                 part_livree = aleatoire.uniform(0.3, 0.9, len(rangs))
@@ -248,38 +261,33 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
                 np.add.at(quantite_attendue, (jour_livraison, rangs), quantite_commandee)
                 np.add.at(quantite_recue, (jour_livraison, rangs), quantite_livree + unites_gratuites_livrees)
                 dernier_jour_manquant[rangs[en_rupture]] = jour
-                morceaux_commandes.append(pd.DataFrame({
+                morceaux_commandes.append(pl.DataFrame({
                     "jour": jour, "rang_produit": rangs, "rang_fournisseur": resultat.code_fournisseur_habituel[rangs],
                     "quantite_commandee": quantite_commandee, "unites_gratuites_prevues": unites_gratuites_prevues,
                     "quantite_livree": quantite_livree, "unites_gratuites_livrees": unites_gratuites_livrees,
-                    "jour_livraison": jour_livraison, "statut": statut}))
+                    "jour_livraison": jour_livraison, "statut": statut}, schema=COLONNES_COMMANDES))
 
         if stock.min() < 0:
             raise RuntimeError("stock négatif : erreur dans la simulation")
         if est_fin_de_mois[jour] or jour == nombre_jours - 1:
             resultat.inventaires.append((jour, stock.copy()))
-            debut_mois = jour - calendrier.date.iat[jour].day + 1
+            debut_mois = jour - calendrier["date"][jour].day + 1
             resultat.demande_perdue_par_mois.append(
                 (jour, demande_perdue_jour_produit[max(0, debut_mois):jour + 1].sum(axis=0)))
 
     # Manquants : le comptoir note chaque unité demandée mais pas servie (stock vide).
     jours_manquant, rangs_manquant = np.nonzero(demande_perdue_jour_produit)
-    resultat.manquants = pd.DataFrame({"jour": jours_manquant, "rang_produit": rangs_manquant,
+    resultat.manquants = pl.DataFrame({"jour": jours_manquant, "rang_produit": rangs_manquant,
                                        "quantite": demande_perdue_jour_produit[jours_manquant, rangs_manquant]})
 
     # Ventes : une ligne par jour et par produit vendu.
     jours_vente, rangs_vente = np.nonzero(ventes_jour_produit)
     quantites = ventes_jour_produit[jours_vente, rangs_vente]
     nombre_lignes = np.clip(demande_lignes[jours_vente, rangs_vente], 1, quantites)
-    resultat.ventes = pd.DataFrame({"jour": jours_vente, "rang_produit": rangs_vente,
+    resultat.ventes = pl.DataFrame({"jour": jours_vente, "rang_produit": rangs_vente,
                                     "nombre_lignes": nombre_lignes, "quantite": quantites})
-    colonnes_demarque = ["jour", "rang_produit", "quantite", "motif"]
-    resultat.demarque = (pd.concat(morceaux_demarque, ignore_index=True) if morceaux_demarque
-                         else pd.DataFrame(columns=colonnes_demarque))
-    colonnes_commandes = ["jour", "rang_produit", "rang_fournisseur", "quantite_commandee", "unites_gratuites_prevues",
-                          "quantite_livree", "unites_gratuites_livrees", "jour_livraison", "statut"]
-    resultat.commandes = (pd.concat(morceaux_commandes, ignore_index=True) if morceaux_commandes
-                          else pd.DataFrame(columns=colonnes_commandes))
+    resultat.demarque = pl.concat([pl.DataFrame(schema=COLONNES_DEMARQUE), *morceaux_demarque])
+    resultat.commandes = pl.concat([pl.DataFrame(schema=COLONNES_COMMANDES), *morceaux_commandes])
     # La vérité terrain est exprimée en unités, comme les ventes.
     unites_par_ligne = 1.0 + UNITES_EN_PLUS_PAR_LIGNE
     resultat.verite_diffusions = mesurer_diffusions(planning, rang_du_produit, demande_de_base * unites_par_ligne,
@@ -290,7 +298,7 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
 
 def mesurer_diffusions(planning: PlanningPharmacie, rang_du_produit: dict, demande_de_base: np.ndarray,
                        effet_reel: np.ndarray, ventes: np.ndarray, demande_perdue: np.ndarray,
-                       nombre_jours: int) -> pd.DataFrame:
+                       nombre_jours: int) -> pl.DataFrame:
     """Vérité terrain de chaque diffusion : ce qu'on aurait vendu sans elle, et ce qu'elle a apporté."""
     lignes = []
     for diffusion in planning.diffusions:
@@ -306,6 +314,4 @@ def mesurer_diffusions(planning: PlanningPharmacie, rang_du_produit: dict, deman
             "quantite_vendue_pendant": int(ventes[periode, rang].sum()),
             "demande_perdue_pendant": int(demande_perdue[periode, rang].sum()),
         })
-    return pd.DataFrame(lignes, columns=["demande_sans_diffusion", "demande_supplementaire_attendue",
-                                         "baisse_attendue_semaine_suivante", "quantite_vendue_pendant",
-                                         "demande_perdue_pendant"])
+    return pl.DataFrame(lignes, schema=COLONNES_VERITE_DIFFUSIONS)

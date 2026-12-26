@@ -1,7 +1,7 @@
 """Écriture des fichiers CSV, confinée au dossier de sortie.
 
 Format : UTF-8, séparateur « ; », décimale « , » (comme un export de logiciel d'officine).
-Lecture avec pandas : pd.read_csv(fichier, sep=";", decimal=",")
+Lecture avec Polars : pl.read_csv(fichier, separator=";", decimal_comma=True)
 """
 from __future__ import annotations
 
@@ -9,11 +9,19 @@ import re
 import shutil
 from pathlib import Path
 
-import pandas as pd
+import polars as pl
+import polars.selectors as selecteurs
 
 SOUS_DOSSIERS_AUTORISES = ("referentiels", "ventes", "achats", "stock", "marketing", "_verite_terrain")
 # Un nom de fichier : lettres minuscules, chiffres, « _ » et « - » seulement.
 FORMAT_NOM_FICHIER = re.compile(r"^[a-z0-9_\-]{1,80}$")
+
+
+def preparer_pour_csv(table: pl.DataFrame) -> pl.DataFrame:
+    """Garde l'écriture habituelle des fichiers : True / False pour les booléens, rien pour un texte vide."""
+    return table.with_columns(
+        selecteurs.boolean().replace_strict({True: "True", False: "False"}, return_dtype=pl.String),
+        selecteurs.string().replace("", None))
 
 
 class EcrivainCsv:
@@ -35,23 +43,24 @@ class EcrivainCsv:
             raise ValueError("écriture hors du dossier de sortie refusée")
         return chemin
 
-    def ecrire(self, sous_dossier: str, nom: str, table: pd.DataFrame) -> None:
+    def ecrire(self, sous_dossier: str, nom: str, table: pl.DataFrame) -> None:
         """Écrit la table. Si le fichier a déjà été écrit pendant cette exécution, on ajoute les lignes à la fin."""
         chemin = self.chemin(sous_dossier, nom)
         chemin.parent.mkdir(parents=True, exist_ok=True)
         cle = f"{sous_dossier}/{nom}.csv"
         deja_ecrit = cle in self.fichiers_ecrits
-        table.to_csv(chemin, sep=";", decimal=",", index=False, encoding="utf-8",
-                     mode="a" if deja_ecrit else "w", header=not deja_ecrit, date_format="%Y-%m-%d")
+        with open(chemin, "ab" if deja_ecrit else "wb") as ecriture:
+            preparer_pour_csv(table).write_csv(ecriture, separator=";", decimal_comma=True,
+                                               include_header=not deja_ecrit, date_format="%Y-%m-%d")
         self.fichiers_ecrits[cle] = self.fichiers_ecrits.get(cle, 0) + len(table)
 
-    def ecrire_par_mois(self, sous_dossier: str, prefixe: str, table: pd.DataFrame, colonne_date: str) -> None:
+    def ecrire_par_mois(self, sous_dossier: str, prefixe: str, table: pl.DataFrame, colonne_date: str) -> None:
         """Un fichier par mois : prefixe_AAAA-MM.csv."""
-        if table.empty:
+        if table.is_empty():
             return
-        mois = pd.to_datetime(table[colonne_date]).dt.strftime("%Y-%m")
-        for valeur_mois, morceau in table.groupby(mois, sort=True):
-            self.ecrire(sous_dossier, f"{prefixe}_{valeur_mois}", morceau)
+        mois = table[colonne_date].dt.strftime("%Y-%m")
+        for valeur_mois in mois.unique().sort():
+            self.ecrire(sous_dossier, f"{prefixe}_{valeur_mois}", table.filter(mois == valeur_mois))
 
     def regrouper(self, ecrivain_pharmacie: "EcrivainCsv") -> None:
         """Ajoute à la fin de nos fichiers ceux écrits par un autre écrivain (une pharmacie simulée à part).
