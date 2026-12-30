@@ -147,9 +147,9 @@ def variantes_de_la_categorie(categorie: str) -> list[str]:
 # Début des codes EAN fictifs (12 premiers chiffres, la clé est calculée ensuite).
 PREMIER_DEBUT_EAN_INTERNE = 290000000000
 
-# Gros vendeurs : 20 % d'un catalogue de référence, soit environ 300 produits par pharmacie.
+# Gros vendeurs : 20 % d'un catalogue de référence.
 PART_GROS_VENDEURS = 0.20
-# Catalogue de référence = assortiment × 4/3 (le rapport 2 000 / 1 500 de la V3).
+# Catalogue de référence = plus petit assortiment possible × 4/3 (le rapport 2 000 / 1 500 de la V3).
 RAPPORT_CATALOGUE_ASSORTIMENT = 4 / 3
 # Probabilité qu'une pharmacie référence un gros vendeur donné.
 PROBABILITE_GROS_VENDEUR_REFERENCE = 0.90
@@ -273,10 +273,12 @@ def construire_produits(parametres: Parametres, aleatoire: np.random.Generator) 
     ventes_moyennes_jour = np.clip(popularite, 0.003, plafond_petits_vendeurs)
     # Gros vendeurs : les best-sellers d'abord, puis les produits les plus populaires.
     est_best_seller = produits["libelle"].str.contains(MOTS_BEST_SELLERS).to_numpy()
-    # Le nombre de gros vendeurs suit la taille de l'assortiment, pas celle du catalogue :
+    # Le nombre de gros vendeurs suit le plus petit assortiment possible, pas la taille du catalogue :
     # sinon, un grand catalogue remplirait chaque pharmacie de gros vendeurs et gonflerait ses ventes.
     # Réglages V3 (2 000 produits, 1 500 par pharmacie) : 400 gros vendeurs, comme avant.
-    catalogue_de_reference = min(nombre_produits, round(parametres.nombre_produits_par_pharmacie * RAPPORT_CATALOGUE_ASSORTIMENT))
+    # Une grande pharmacie a les mêmes gros vendeurs qu'une petite, et beaucoup plus de petits vendeurs.
+    plus_petit_assortiment = min(minimum for minimum, _maximum in parametres.nombre_produits_par_pharmacie.values())
+    catalogue_de_reference = min(nombre_produits, round(plus_petit_assortiment * RAPPORT_CATALOGUE_ASSORTIMENT))
     nombre_gros_vendeurs = round(catalogue_de_reference * PART_GROS_VENDEURS)
     ordre_de_popularite = np.lexsort((-popularite, ~est_best_seller))
     positions_gros_vendeurs = ordre_de_popularite[:nombre_gros_vendeurs]
@@ -349,10 +351,11 @@ def construire_emplacements(pharmacies: pl.DataFrame) -> pl.DataFrame:
                         orient="row")
 
 
-def choisir_assortiments(nombre_pharmacies: int, produits: pl.DataFrame, parametres: Parametres,
+def choisir_assortiments(tailles: list[str], produits: pl.DataFrame, parametres: Parametres,
                          aleatoire: np.random.Generator) -> list[np.ndarray]:
-    """Pour chaque pharmacie : les positions des produits référencés, triées.
+    """Pour chaque pharmacie (donnée par sa taille) : les positions des produits référencés, triées.
 
+    Le nombre de produits est tiré dans la fourchette de sa taille. Ensuite :
     1. Les gros vendeurs sont presque partout : chacun est gardé avec une probabilité de 90 %.
     2. Le reste de l'assortiment est tiré parmi les petits vendeurs, en favorisant les plus populaires.
     Ainsi, les ventes d'une pharmacie ne dépendent pas de la taille du catalogue.
@@ -363,9 +366,10 @@ def choisir_assortiments(nombre_pharmacies: int, produits: pl.DataFrame, paramet
     positions_petits_vendeurs = np.flatnonzero(ventes < seuil_gros_vendeur)
     poids_petits_vendeurs = np.sqrt(ventes[positions_petits_vendeurs])
     poids_petits_vendeurs = poids_petits_vendeurs / poids_petits_vendeurs.sum()
-    taille_assortiment = parametres.nombre_produits_par_pharmacie
     assortiments = []
-    for _numero in range(nombre_pharmacies):
+    for taille in tailles:
+        minimum, maximum = parametres.nombre_produits_par_pharmacie[taille]
+        taille_assortiment = int(aleatoire.integers(minimum, maximum + 1))
         gros_gardes = positions_gros_vendeurs[aleatoire.random(len(positions_gros_vendeurs)) < PROBABILITE_GROS_VENDEUR_REFERENCE]
         gros_gardes = gros_gardes[:taille_assortiment]
         nombre_petits = min(taille_assortiment - len(gros_gardes), len(positions_petits_vendeurs))

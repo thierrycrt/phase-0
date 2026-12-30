@@ -2,7 +2,7 @@
 """Contrôle de cohérence d'un jeu construit par la phase 0.
 
 Le script relit uniquement les fichiers CSV : il ne réutilise pas le code de la simulation.
-Code retour 0 si tout est cohérent, 1 sinon.
+Code retour : 0 si tout est cohérent, 1 sinon, 2 si le jeu contient des erreurs injectées, 3 s'il est trop gros.
 
 Exemple :
     python phase0_construction_donnees/controler_coherence.py --donnees data/brut
@@ -190,6 +190,7 @@ def controle_manquants(dossier: Path) -> list[str]:
 
 # Le contrôle charge tout le jeu en mémoire : au-delà, il faudrait le réécrire (par exemple en DuckDB).
 NOMBRE_PHARMACIES_MAXIMUM_CONTROLE = 302   # 300 pharmacies + les 2 pharmacies test
+NOMBRE_PRODUITS_REFERENCES_MAXIMUM_CONTROLE = 500_000   # total des assortiments : 300 × 1 500, avec un peu de marge
 
 
 CONTROLES = [controle_equation_stock, controle_stock_positif, controle_tickets, controle_prix_et_jours,
@@ -218,6 +219,11 @@ def main(arguments: list[str] | None = None) -> int:
     if nombre_pharmacies > NOMBRE_PHARMACIES_MAXIMUM_CONTROLE:
         print(f"Refus : le contrôle charge tout le jeu en mémoire, il est limité à {NOMBRE_PHARMACIES_MAXIMUM_CONTROLE} "
               f"pharmacies ({nombre_pharmacies} ici).")
+        return 3
+    nombre_references = len(lire(options.donnees, "referentiels", "assortiment.csv"))
+    if nombre_references > NOMBRE_PRODUITS_REFERENCES_MAXIMUM_CONTROLE:
+        print(f"Refus : le contrôle charge tout le jeu en mémoire, il est limité à "
+              f"{NOMBRE_PRODUITS_REFERENCES_MAXIMUM_CONTROLE} produits référencés au total ({nombre_references} ici).")
         return 3
     erreurs = controler(options.donnees)
     for erreur in erreurs:

@@ -9,7 +9,9 @@ import pytest
 
 from construction.calendrier import construire_calendrier, date_de_paques, facteur_saisonnier, jours_feries
 from construction.ecriture import EcrivainCsv
+from construction.mises_en_avant import Diffusion, PlanningPharmacie
 from construction.parametres import Parametres
+from construction.simulation import calculer_effets_diffusions, plafonner_petits_vendeurs
 from construction import referentiels
 
 
@@ -26,10 +28,35 @@ def test_parametres_par_defaut_valides():
     {"date_debut": dt.date(2026, 1, 1), "date_fin": dt.date(2025, 1, 1)},
     {"date_debut": dt.date(2010, 1, 1), "date_fin": dt.date(2025, 1, 1)},
     {"nombre_pharmacies": 0, "avec_pharmacie_test": False},
+    {"date_debut": dt.date(2026, 11, 25), "date_fin": dt.date(2026, 11, 30)},       # moins de 11 jours
 ])
 def test_parametres_hors_bornes_refuses(valeurs_fausses):
     with pytest.raises(ValueError):
         Parametres(**valeurs_fausses)
+
+
+# --- Mises en avant ---------------------------------------------------------
+def test_fin_d_une_diffusion_n_annule_pas_une_autre_en_cours():
+    """Un produit exposé à deux endroits : la baisse après achat attend la fin de la dernière exposition."""
+    longue = Diffusion("TG01", "TETE_DE_GONDOLE", 0, 0, 27, 4, "", 1.7)
+    courte = Diffusion("TG02", "TETE_DE_GONDOLE", 0, 7, 13, 1, "", 1.4)
+    effet, _prevu = calculer_effets_diffusions(PlanningPharmacie([longue, courte]), {0: 0}, 40, 1)
+    assert (effet[2:28, 0] == 1.7).all()
+    assert (effet[28:35, 0] == 0.85).all()
+    assert (effet[35:, 0] == 1.0).all()
+
+
+# --- Plafond des grandes pharmacies ------------------------------------------
+@pytest.mark.parametrize("taille, nombre_produits, unites_attendues", [
+    ("grande", 29000, 15000 / 0.93), ("moyenne", 29000, 29000), ("petite", 8000, 8000), ("grande", 1500, 1500)])
+def test_plafond_des_petits_vendeurs(taille, nombre_produits, unites_attendues):
+    """Une unité par produit et par semaine au départ : seule la grande pharmacie bien fournie est plafonnée."""
+    unite_semaine = referentiels.LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
+    demande = np.full(nombre_produits, 1.0 * unite_semaine)
+    est_gros_vendeur = np.arange(nombre_produits) < 500
+    petits = plafonner_petits_vendeurs(demande, demande, est_gros_vendeur, taille, Parametres().plafond_unites_par_produit)
+    total = np.where(est_gros_vendeur, demande, petits).sum() / unite_semaine
+    assert total == pytest.approx(unites_attendues)
 
 
 # --- Calendrier -------------------------------------------------------------

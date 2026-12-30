@@ -34,6 +34,7 @@ from construction.ecriture import SOUS_DOSSIERS_AUTORISES  # noqa: E402
 from construction.erreurs import FICHIER_JOURNAL, injecter_erreurs  # noqa: E402
 from construction.orchestration import NOMBRE_PROCESSUS_MAXIMUM, construire_jeu_de_donnees  # noqa: E402
 from construction.parametres import Parametres  # noqa: E402
+from construction.referentiels import TAILLES  # noqa: E402
 
 FICHIER_TEMOIN = "JEU_CONSTRUIT_PAR_PHASE0.txt"
 
@@ -44,21 +45,41 @@ MARGE_ESPACE_DISQUE = 1.2
 ESPACE_A_LAISSER_LIBRE_OCTETS = 1024 ** 3
 # L'injection d'erreurs charge des mois entiers en mémoire : on la limite aux jeux moyens.
 NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS = 300
+# Une pharmacie peut avoir jusqu'à 50 000 produits : on limite aussi le total (300 pharmacies × 1 500 produits).
+NOMBRE_PRODUITS_REFERENCES_MAXIMUM_AVEC_ERREURS = 450_000
+
+
+def estimer_produits_references(parametres: Parametres) -> float:
+    """Nombre total de produits référencés attendu : somme des assortiments de toutes les pharmacies."""
+    # Les pharmacies test n'ont que 20 et 26 produits : leur taille ne compte pas.
+    # Assortiment moyen : milieu de chaque fourchette, pondéré par la part de chaque taille de pharmacie.
+    assortiment_moyen = sum(TAILLES[taille][0] * (minimum + maximum) / 2
+                            for taille, (minimum, maximum) in parametres.nombre_produits_par_pharmacie.items())
+    return parametres.nombre_pharmacies * assortiment_moyen
 
 
 def estimer_taille_du_jeu(parametres: Parametres) -> int:
     """Taille approximative des CSV produits, en octets."""
-    # Les pharmacies test n'ont que 20 et 26 produits : leur taille ne compte pas.
-    return int(parametres.nombre_pharmacies * parametres.nombre_produits_par_pharmacie * parametres.nombre_jours
-               * OCTETS_PAR_PRODUIT_ET_PAR_JOUR)
+    return int(estimer_produits_references(parametres) * parametres.nombre_jours * OCTETS_PAR_PRODUIT_ET_PAR_JOUR)
 
 
-def verifier_espace_disque(dossier_sortie: Path, parametres: Parametres) -> None:
+def taille_a_remplacer(dossier_sortie: Path) -> int:
+    """Octets libérés par --remplacer : les fichiers de l'ancien jeu, si le dossier vient bien de ce script."""
+    if not (dossier_sortie / FICHIER_TEMOIN).is_file():
+        return 0
+    sous_dossiers = [dossier_sortie / nom for nom in SOUS_DOSSIERS_AUTORISES]
+    return sum(fichier.stat().st_size for sous_dossier in sous_dossiers if not sous_dossier.is_symlink()
+               for fichier in sous_dossier.glob("*.csv"))
+
+
+def verifier_espace_disque(dossier_sortie: Path, parametres: Parametres, remplacer: bool = False) -> None:
     """Refuse de commencer si le disque n'a pas assez de place pour le jeu estimé."""
     dossier_existant = dossier_sortie.resolve()
     while not dossier_existant.exists():
         dossier_existant = dossier_existant.parent
     espace_libre = shutil.disk_usage(dossier_existant).free
+    if remplacer:
+        espace_libre += taille_a_remplacer(dossier_sortie)
     espace_necessaire = int(estimer_taille_du_jeu(parametres) * MARGE_ESPACE_DISQUE) + ESPACE_A_LAISSER_LIBRE_OCTETS
     if espace_libre < espace_necessaire:
         raise SystemExit(f"Refus : il faut environ {espace_necessaire / 1024 ** 3:.1f} Go libres, "
@@ -96,7 +117,7 @@ def lire_arguments(arguments: list[str] | None) -> argparse.Namespace:
     # Les options suivantes remplacent la valeur du fichier de configuration quand elles sont données.
     lecteur.add_argument("--pharmacies", type=int, help="nombre de pharmacies, hors pharmacies test (2000 au plus)")
     lecteur.add_argument("--produits", type=int, help="taille du catalogue (50000 au plus)")
-    lecteur.add_argument("--assortiment", type=int, help="produits référencés par pharmacie")
+    lecteur.add_argument("--assortiment", type=int, help="produits référencés par pharmacie : le même nombre pour toutes les tailles")
     lecteur.add_argument("--debut", type=dt.date.fromisoformat, help="AAAA-MM-JJ (remplace la durée d'historique)")
     lecteur.add_argument("--fin", type=dt.date.fromisoformat, help="AAAA-MM-JJ")
     lecteur.add_argument("--graine", type=int, help="même graine = mêmes fichiers")
@@ -142,7 +163,15 @@ def main(arguments: list[str] | None = None) -> int:
     if options.erreurs is not None and parametres.nombre_pharmacies > NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS:
         raise SystemExit(f"Paramètre invalide : --erreurs est limité à {NOMBRE_PHARMACIES_MAXIMUM_AVEC_ERREURS} pharmacies "
                          "(l'injection charge des mois entiers en mémoire).")
-    verifier_espace_disque(options.sortie, parametres)
+    if options.erreurs is not None and parametres.nombre_pharmacies == 0:
+        raise SystemExit("Paramètre invalide : --erreurs demande au moins une pharmacie "
+                         "(les pharmacies test ne sont jamais abîmées).")
+    if (options.erreurs is not None
+            and estimer_produits_references(parametres) > NOMBRE_PRODUITS_REFERENCES_MAXIMUM_AVEC_ERREURS):
+        raise SystemExit("Paramètre invalide : trop de données pour --erreurs, qui charge des mois entiers en mémoire. "
+                         "Réduis --pharmacies ou --assortiment (pharmacies × produits par pharmacie : "
+                         f"{NOMBRE_PRODUITS_REFERENCES_MAXIMUM_AVEC_ERREURS} au plus).")
+    verifier_espace_disque(options.sortie, parametres, options.remplacer)
     print(f"Configuration : {options.config.resolve()}")
     print(f"{parametres.nombre_pharmacies} pharmacies, {parametres.nombre_produits_catalogue} produits, "
           f"du {parametres.date_debut} au {parametres.date_fin}, {processus} processus")

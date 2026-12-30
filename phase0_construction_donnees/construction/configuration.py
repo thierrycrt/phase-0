@@ -21,7 +21,9 @@ DUREE_HISTORIQUE_MAXIMUM_MOIS = 72
 
 # Sections et clés autorisées.
 CLES_AUTORISEES = {
-    "volume": {"nombre_pharmacies", "nombre_produits_catalogue", "nombre_produits_par_pharmacie", "avec_pharmacie_test"},
+    "volume": {"nombre_pharmacies", "nombre_produits_catalogue", "avec_pharmacie_test"},
+    "nombre_produits_par_pharmacie": {"petite", "moyenne", "grande"},
+    "ventes_grandes_pharmacies": {"unites_par_semaine", "nombre_produits"},
     "historique": {"date_fin", "duree_mois"},
     "tetes_de_gondole": {"petite", "moyenne", "grande"},
     "vitrines": {"petite", "moyenne", "grande"},
@@ -40,6 +42,11 @@ def date_de_debut(date_fin: dt.date, duree_mois: int) -> dt.date:
     annee, mois = divmod(numero_mois, 12)
     jour = min(lendemain.day, calendar.monthrange(annee, mois + 1)[1])
     return dt.date(annee, mois + 1, jour)
+
+
+def en_fourchette(valeur):
+    """Liste TOML -> tuple. Toute autre valeur est gardée telle quelle : Parametres la refusera avec un message clair."""
+    return tuple(valeur) if isinstance(valeur, list) else valeur
 
 
 def lire_configuration(chemin: Path) -> dict:
@@ -81,13 +88,15 @@ def lire_configuration(chemin: Path) -> dict:
     parametres = Parametres(
         nombre_pharmacies=volume["nombre_pharmacies"],
         nombre_produits_catalogue=volume["nombre_produits_catalogue"],
-        nombre_produits_par_pharmacie=volume["nombre_produits_par_pharmacie"],
+        nombre_produits_par_pharmacie=contenu["nombre_produits_par_pharmacie"],
+        plafond_unites_par_semaine=contenu["ventes_grandes_pharmacies"]["unites_par_semaine"],
+        plafond_nombre_produits=contenu["ventes_grandes_pharmacies"]["nombre_produits"],
         avec_pharmacie_test=volume["avec_pharmacie_test"],
         date_debut=date_de_debut(historique["date_fin"], duree_mois),
         date_fin=historique["date_fin"],
         graine_aleatoire=contenu["execution"]["graine"],
-        tetes_de_gondole_par_taille={taille: tuple(valeur) for taille, valeur in contenu["tetes_de_gondole"].items()},
-        vitrines_par_taille={taille: tuple(valeur) for taille, valeur in contenu["vitrines"].items()},
-        ruptures_simultanees_par_pharmacie=tuple(contenu["ruptures"]["simultanees_par_pharmacie"]),
+        tetes_de_gondole_par_taille={taille: en_fourchette(valeur) for taille, valeur in contenu["tetes_de_gondole"].items()},
+        vitrines_par_taille={taille: en_fourchette(valeur) for taille, valeur in contenu["vitrines"].items()},
+        ruptures_simultanees_par_pharmacie=en_fourchette(contenu["ruptures"]["simultanees_par_pharmacie"]),
     )
     return {"parametres": parametres, "processus": processus}

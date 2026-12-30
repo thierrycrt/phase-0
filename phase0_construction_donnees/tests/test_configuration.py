@@ -21,10 +21,17 @@ def ecrire_configuration(dossier, texte):
     return chemin
 
 
-def test_fichier_par_defaut_donne_les_reglages_par_defaut():
+def test_fichier_par_defaut_valide():
+    """Les volumes du fichier changent selon le besoin : on vérifie seulement qu'il est lu et accepté."""
     configuration = lire_configuration(FICHIER_CONFIGURATION_PAR_DEFAUT)
-    assert configuration["parametres"] == Parametres()
-    assert configuration["processus"] == 1
+    assert configuration["parametres"].nombre_produits_par_pharmacie == {
+        "petite": (2000, 8000), "moyenne": (8000, 20000), "grande": (20000, 50000)}
+
+
+def test_option_assortiment_vaut_pour_toutes_les_tailles(tmp_path):
+    options = construire_donnees.lire_arguments(["--sortie", str(tmp_path / "s"), "--assortiment", "1500"])
+    parametres, _processus = construire_donnees.parametres_et_processus(options)
+    assert set(parametres.nombre_produits_par_pharmacie.values()) == {(1500, 1500)}
 
 
 @pytest.mark.parametrize("date_fin, duree_mois, debut_attendu", [
@@ -49,7 +56,14 @@ def test_historique_de_36_mois(tmp_path):
     ("duree_mois = 24", "duree_mois = 73"),
     ("petite = [3, 4]", "petite = [4, 3]"),                        # fourchette à l'envers
     ("petite = [3, 4]", "petite = [0, 4]"),                        # au moins 1 tête de gondole
+    ("petite = [2000, 8000]", "petite = [8000, 2000]"),
+    ("petite = [2000, 8000]", "petite = 2000"),                    # un nombre au lieu d'une fourchette
+    ("grande = [20000, 50000]", "grande = [20000, 50001]"),        # plus que le catalogue
     ("simultanees_par_pharmacie = [1, 4]", "simultanees_par_pharmacie = [1]"),
+    ("unites_par_semaine = 15000", "unites_par_semaine = 0"),
+    ("nombre_produits = 29000", "nombre_produits = \"29000\""),
+    ("petite = [1, 1]", "petite = 1"),                             # crochets oubliés
+    ("simultanees_par_pharmacie = [1, 4]", "simultanees_par_pharmacie = 4"),
     ("graine = 42", "grainee = 42"),                               # clé mal écrite
     ("[execution]", "[execution]\nautre = 1"),                     # clé inconnue
     ("date_fin = 2026-11-30", "date_fin = \"30/11/2026\""),

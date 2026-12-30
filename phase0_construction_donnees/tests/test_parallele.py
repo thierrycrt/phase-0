@@ -39,7 +39,7 @@ def test_aucun_dossier_temporaire_laisse(tmp_path):
     assert not [chemin for chemin in tmp_path.iterdir() if chemin.name.startswith("_temporaire_")]
 
 
-@pytest.mark.parametrize("nombre_processus", [0, -1, 1000])
+@pytest.mark.parametrize("nombre_processus", [0, -1, 62])
 def test_nombre_de_processus_invalide_refuse(tmp_path, nombre_processus):
     sortie = tmp_path / "sortie"
     with pytest.raises(SystemExit):

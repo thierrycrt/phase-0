@@ -31,6 +31,10 @@ EFFET_PREVU_TETE_DE_GONDOLE = 1.8
 EFFET_PREVU_VITRINE = 1.2
 # En moyenne, 12 % des lignes de vente comptent une unité de plus.
 UNITES_EN_PLUS_PAR_LIGNE = 0.12
+# Part de la demande vraiment servie dans une grande pharmacie (mesurée) : le reste est perdu, faute de stock.
+PART_DE_LA_DEMANDE_SERVIE = 0.93
+# Le plafond ne descend pas plus bas que pour cet assortiment : un petit jeu de test n'est pas touché.
+ASSORTIMENT_MINIMUM_DU_PLAFOND = 20000
 # Nombre de jours ajoutés au calendrier pour les livraisons après la fin de période.
 MARGE_LIVRAISON_JOURS = 60
 
@@ -84,16 +88,19 @@ def calculer_effets_diffusions(planning: PlanningPharmacie, rang_du_produit: dic
     """
     effet_reel = np.ones((nombre_jours, nombre_produits))
     effet_prevu = np.ones((nombre_jours, nombre_produits))
+    # Report d'achat d'abord : les clients ont déjà acheté, la demande baisse 7 jours.
+    # Les effets sont posés ensuite : si le produit est encore exposé ailleurs, c'est l'effet de cette exposition qui compte.
+    for diffusion in planning.diffusions:
+        rang, fin = rang_du_produit[diffusion.position_produit], diffusion.jour_fin
+        fin_creux = min(fin + 8, nombre_jours)
+        creux = 0.85 if diffusion.effet_reel > 1.5 else 0.93
+        effet_reel[fin + 1:fin_creux, rang] = np.minimum(effet_reel[fin + 1:fin_creux, rang], creux)
     for diffusion in planning.diffusions:
         rang = rang_du_produit[diffusion.position_produit]
         debut, fin, effet = diffusion.jour_debut, diffusion.jour_fin, diffusion.effet_reel
         effet_jour = np.full(fin - debut + 1, effet)
         # Montée en puissance : les 2 premiers jours, l'effet n'est pas complet.
         effet_jour[:2] = 1 + (effet - 1) * 0.6
-        # Report d'achat : les clients ont déjà acheté, la demande baisse 7 jours.
-        fin_creux = min(fin + 8, nombre_jours)
-        creux = 0.85 if effet > 1.5 else 0.93
-        effet_reel[fin + 1:fin_creux, rang] = np.minimum(effet_reel[fin + 1:fin_creux, rang], creux)
         # Si deux diffusions se chevauchent sur un produit, on garde l'effet le plus fort.
         effet_reel[debut:fin + 1, rang] = np.maximum(effet_reel[debut:fin + 1, rang], effet_jour)
         prevu = EFFET_PREVU_TETE_DE_GONDOLE if diffusion.type_emplacement == "TETE_DE_GONDOLE" else EFFET_PREVU_VITRINE
@@ -102,9 +109,29 @@ def calculer_effets_diffusions(planning: PlanningPharmacie, rang_du_produit: dic
     return effet_reel, effet_prevu
 
 
+def plafonner_petits_vendeurs(demande_petits_vendeurs: np.ndarray, demande_gros_vendeurs: np.ndarray,
+                              est_gros_vendeur: np.ndarray, taille: str, unites_par_produit: float) -> np.ndarray:
+    """Réduit la demande des petits vendeurs d'une grande pharmacie, si ses ventes dépassent le plafond.
+
+    Sans cela, chaque produit ajouté à l'assortiment apporterait ses propres ventes, multipliées par la taille de la pharmacie.
+    Les gros vendeurs ne changent pas. Les petits vendeurs gardent leurs proportions entre eux.
+    unites_par_produit : plafond de la configuration, en unités vendues par semaine et par produit référencé.
+    """
+    if taille != "grande":
+        return demande_petits_vendeurs
+    petits = demande_petits_vendeurs[~est_gros_vendeur].sum() / LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
+    gros = demande_gros_vendeurs[est_gros_vendeur].sum() / LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
+    plafond = unites_par_produit * max(len(est_gros_vendeur), ASSORTIMENT_MINIMUM_DU_PLAFOND) / PART_DE_LA_DEMANDE_SERVIE
+    if petits + gros <= plafond:
+        return demande_petits_vendeurs
+    # Un plafond plus bas que les gros vendeurs seuls ne laisse aucune vente aux petits.
+    return demande_petits_vendeurs * max(0.0, plafond - gros) / petits
+
+
 def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille: str,
                       planning: PlanningPharmacie, positions_assortiment: np.ndarray, calendrier: pl.DataFrame,
-                      nombre_jours: int, nombre_laboratoires: int, aleatoire: np.random.Generator) -> ResultatPharmacie:
+                      nombre_jours: int, nombre_laboratoires: int, aleatoire: np.random.Generator,
+                      plafond_unites_par_produit: float) -> ResultatPharmacie:
     """Simule une pharmacie sur toute la période. Les produits sont repérés par leur rang dans l'assortiment."""
     nombre_produits = len(produits.ventes_moyennes_jour)
     rang_du_produit = {int(position): rang for rang, position in enumerate(positions_assortiment)}
@@ -126,6 +153,8 @@ def simuler_pharmacie(produits: ProduitsPharmacie, facteur_volume: float, taille
                                     VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE,
                                     VENTES_SEMAINE_MAXIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE)
     est_gros_vendeur = produits.ventes_moyennes_jour >= VENTES_SEMAINE_MINIMUM * LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE
+    demande_petits_vendeurs = plafonner_petits_vendeurs(demande_petits_vendeurs, demande_gros_vendeurs, est_gros_vendeur,
+                                                        taille, plafond_unites_par_produit)
     demande_par_produit = np.where(est_gros_vendeur, demande_gros_vendeurs, demande_petits_vendeurs)
     croissance_annuelle = aleatoire.normal(0.02, 0.04)
     saison = np.ones((nombre_jours, nombre_produits))

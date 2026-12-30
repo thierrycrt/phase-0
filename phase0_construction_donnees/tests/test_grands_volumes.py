@@ -175,6 +175,33 @@ def test_erreurs_refusees_au_dela_de_300_pharmacies(tmp_path):
     assert not sortie.exists()
 
 
+@pytest.mark.parametrize("options", [["--pharmacies", "0"], ["--pharmacies", "300", "--assortiment", "5000"]])
+def test_erreurs_refusees_sans_pharmacie_ou_avec_trop_de_produits(tmp_path, options):
+    sortie = tmp_path / "sortie"
+    with pytest.raises(SystemExit, match="erreurs"):
+        construire_donnees.main(["--sortie", str(sortie), "--erreurs", *options])
+    assert not sortie.exists()
+
+
+def test_controle_refuse_trop_de_produits_references(jeu_essai, monkeypatch):
+    monkeypatch.setattr(controler_coherence, "NOMBRE_PRODUITS_REFERENCES_MAXIMUM_CONTROLE", 10)
+    assert controler_coherence.main(["--donnees", str(jeu_essai)]) == 3
+
+
+def test_remplacer_compte_la_place_de_l_ancien_jeu(tmp_path, monkeypatch):
+    """L'ancien jeu sera supprimé : sa place compte comme libre, seulement avec --remplacer."""
+    EspaceDisque = namedtuple("EspaceDisque", "total used free")
+    parametres = Parametres(nombre_pharmacies=0)
+    necessaire = construire_donnees.ESPACE_A_LAISSER_LIBRE_OCTETS
+    construire_donnees.preparer_dossier_sortie(tmp_path, remplacer=False)
+    (tmp_path / "ventes").mkdir()
+    (tmp_path / "ventes" / "ancien.csv").write_bytes(b"x" * 1000)
+    monkeypatch.setattr(construire_donnees.shutil, "disk_usage", lambda chemin: EspaceDisque(0, 0, necessaire - 500))
+    with pytest.raises(SystemExit):
+        construire_donnees.verifier_espace_disque(tmp_path, parametres)
+    construire_donnees.verifier_espace_disque(tmp_path, parametres, remplacer=True)
+
+
 def test_controle_refuse_au_dela_de_300_pharmacies(jeu_essai, tmp_path):
     copie = tmp_path / "jeu"
     shutil.copytree(jeu_essai, copie)
@@ -190,12 +217,27 @@ def test_part_des_gros_vendeurs_stable(taille_catalogue):
     parametres = Parametres(nombre_pharmacies=3, nombre_produits_catalogue=taille_catalogue, nombre_produits_par_pharmacie=1500)
     aleatoire = np.random.default_rng(5)
     produits = referentiels.construire_produits(parametres, aleatoire)
-    assortiments = referentiels.choisir_assortiments(3, produits, parametres, aleatoire)
+    assortiments = referentiels.choisir_assortiments(["petite", "moyenne", "grande"], produits, parametres, aleatoire)
     seuil = referentiels.VENTES_SEMAINE_MINIMUM * referentiels.LIGNES_JOUR_POUR_UNE_UNITE_SEMAINE * 0.999
     for positions in assortiments:
         assert len(positions) == 1500 and len(set(positions)) == 1500
         part_gros_vendeurs = (produits["ventes_moyennes_jour"].to_numpy()[positions] >= seuil).mean()
         assert 0.18 < part_gros_vendeurs < 0.27
+
+
+def test_assortiment_selon_la_taille_de_la_pharmacie():
+    """Chaque pharmacie est dans la fourchette de sa taille, jusqu'au catalogue entier, sans doublon."""
+    fourchettes = {"petite": (2000, 8000), "moyenne": (8000, 20000), "grande": (50000, 50000)}
+    parametres = Parametres(nombre_produits_catalogue=50000, nombre_produits_par_pharmacie=fourchettes)
+    aleatoire = np.random.default_rng(6)
+    produits = referentiels.construire_produits(parametres, aleatoire)
+    tailles = ["petite", "petite", "moyenne", "moyenne", "grande"]
+    assortiments = referentiels.choisir_assortiments(tailles, produits, parametres, aleatoire)
+    for taille, positions in zip(tailles, assortiments):
+        minimum, maximum = fourchettes[taille]
+        assert minimum <= len(positions) <= maximum
+        assert len(np.unique(positions)) == len(positions)
+    assert len(assortiments[0]) != len(assortiments[1])
 
 
 def test_codes_ean_internes_jamais_reels():

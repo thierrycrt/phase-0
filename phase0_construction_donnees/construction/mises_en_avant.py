@@ -134,6 +134,8 @@ def planning_pharmacie(taille: str, emplacements: pl.DataFrame, positions_assort
     unites_par_colis = produits["unites_par_colis"].to_numpy()
     est_dans_assortiment = np.zeros(len(produits), dtype=bool)
     est_dans_assortiment[positions_assortiment] = True
+    # La saison est calculée une fois par catégorie, puis recopiée sur chaque produit (jusqu'à 50 000).
+    noms_categories, rang_categorie = np.unique(categories[positions_assortiment], return_inverse=True)
 
     # Les grandes pharmacies participent plus souvent aux campagnes.
     probabilite_participation = {"petite": 0.20, "moyenne": 0.30, "grande": 0.45}[taille]
@@ -179,7 +181,7 @@ def planning_pharmacie(taille: str, emplacements: pl.DataFrame, positions_assort
         # Il met en avant des produits qui se vendent bien en ce moment.
         jour_milieu = np.array([jour_annee(parametres, lundi + 7)])
         facteur_saison = np.array([facteur_saisonnier(categorie, jour_milieu)[0]
-                                   for categorie in categories[positions_assortiment]])
+                                   for categorie in noms_categories])[rang_categorie]
         poids = ventes_moyennes[positions_assortiment] * facteur_saison ** 2
         poids = poids / poids.sum()
         for code_emplacement, jour_libre in premier_jour_libre.items():

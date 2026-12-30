@@ -31,8 +31,8 @@ from .tickets import construire_tickets
 SURCOUT_GROSSISTE = 1.05
 # Compteurs affichés à la fin et notés dans le manifeste.
 NOMS_TOTAUX = ("tickets", "lignes_tickets", "lignes_commande", "diffusions", "manquants")
-# Nombre maximum de processus : au-delà, le disque devient le frein.
-NOMBRE_PROCESSUS_MAXIMUM = 64
+# Nombre maximum de processus : la limite de Python sous Windows. Au-delà, le disque devient de toute façon le frein.
+NOMBRE_PROCESSUS_MAXIMUM = 61
 # Colonnes et types de la table des diffusions (utiles quand elle est vide).
 COLONNES_DIFFUSIONS = {
     "code_diffusion": pl.String, "code_pharmacie": pl.String, "code_emplacement": pl.String,
@@ -98,7 +98,8 @@ def construire_jeu_de_donnees(parametres: Parametres, dossier_sortie: Path, affi
     # Un tirage par pharmacie, sauf la seconde pharmacie test. Celui de PH0000 est remplacé plus bas :
     # il est gardé pour que les autres pharmacies aient toujours les mêmes données.
     nombre_tirages = parametres.nombre_pharmacies + (1 if parametres.avec_pharmacie_test else 0)
-    assortiments = referentiels.choisir_assortiments(nombre_tirages, produits, parametres, alea_referentiels)
+    assortiments = referentiels.choisir_assortiments(pharmacies["taille"].to_list()[:nombre_tirages], produits, parametres,
+                                                    alea_referentiels)
     conditions = referentiels.construire_conditions_unites_gratuites(produits, parametres, alea_referentiels)
     ruptures = referentiels.construire_ruptures_fournisseurs(produits, parametres, alea_referentiels)
     annees = sorted({date.year for date in dates[:nombre_jours]})
@@ -221,7 +222,8 @@ def simuler_au_hasard(contexte: ContexteCommun, numero_pharmacie: int, pharmacie
         est_en_rupture=est_en_rupture,
     )
     resultat = simuler_pharmacie(produits_pharmacie, pharmacie["facteur_volume"], pharmacie["taille"], planning, positions,
-                                 contexte.calendrier, nombre_jours, len(contexte.codes_laboratoires), aleatoire)
+                                 contexte.calendrier, nombre_jours, len(contexte.codes_laboratoires), aleatoire,
+                                 contexte.parametres.plafond_unites_par_produit)
     return planning, ruptures_subies, resultat
 
 

@@ -8,8 +8,8 @@ Pour comprendre comment les données sont construites : [FONCTIONNEMENT.md](phas
 
 ## Ce qui est construit (réglages par défaut)
 
-* 20 pharmacies + 2 pharmacies test, `PH0000` et `PH9999` ;
-* 2 000 produits au catalogue (+ 46 produits test), 1 500 produits par pharmacie ;
+* 2 000 pharmacies + 2 pharmacies test, `PH0000` et `PH9999` ;
+* 50 000 produits au catalogue (+ 46 produits test), de 2 000 à 50 000 produits par pharmacie selon sa taille ;
 * 2 ans de données jour par jour (01/12/2024 → 30/11/2026), fermé le dimanche et les jours fériés ;
 * ventes en tickets de caisse, commandes, réceptions, unités gratuites, dotations, ruptures, démarque, inventaires ;
 * têtes de gondole et vitrines, avec un effet réel sur les ventes **qui n'apparaît pas dans les tickets**.
@@ -24,7 +24,7 @@ source .venv/bin/activate                 # Windows : .venv\Scripts\activate
 pip install -r requirements.txt
 
 python -m pytest phase0_construction_donnees                                       # tests (quelques secondes)
-python phase0_construction_donnees/construire_donnees.py --sortie data/brut        # environ 1 à 2 minutes
+python phase0_construction_donnees/construire_donnees.py --sortie data/brut --pharmacies 20 --produits 2000 --assortiment 1500   # petit jeu : 1 à 2 minutes
 python phase0_construction_donnees/controler_coherence.py --donnees data/brut      # « Jeu cohérent. »
 ```
 
@@ -33,7 +33,8 @@ Avec Docker, depuis la racine du dépôt (l'image contient le code, `requirement
 ```bash
 mkdir data                                   # à créer avant, pour garder vos droits sur le dossier
 docker build -f phase0_construction_donnees/Dockerfile -t phase0 .
-docker run --rm --network none -v "$PWD/data:/app/data" phase0      # écrit dans data/brut
+# Petit jeu dans data/brut. Sans ces options : les volumes de configuration.toml (2 000 pharmacies, des centaines de Go).
+docker run --rm --network none -v "$PWD/data:/app/data" phase0 --sortie /app/data/brut --pharmacies 20 --produits 2000 --assortiment 1500
 ```
 
 Options : `--pharmacies N`, `--produits N`, `--assortiment N`, `--debut` et `--fin` (AAAA-MM-JJ),
@@ -47,7 +48,9 @@ Docker : l'image copie `configuration.toml` au moment du `docker build`. Après 
 
 | Section | Réglages | Par défaut |
 |---|---|---|
-| `[volume]` | nombre de pharmacies (2 000 au plus), taille du catalogue (50 000 au plus), produits par pharmacie, pharmacies test | 20, 2 000, 1 500, oui |
+| `[volume]` | nombre de pharmacies (2 000 au plus), taille du catalogue (50 000 au plus), pharmacies test | 2 000, 50 000, oui |
+| `[nombre_produits_par_pharmacie]` | fourchette de produits référencés par pharmacie, selon sa taille (petite, moyenne, grande) | [2000, 8000], [8000, 20000], [20000, 50000] |
+| `[ventes_grandes_pharmacies]` | plafond des ventes d'une grande pharmacie : unités par semaine, pour un nombre de produits référencés | 15 000 pour 29 000 |
 | `[historique]` | date du dernier jour, temps d'historique en mois (72 au plus) | 30/11/2026, 24 mois |
 | `[tetes_de_gondole]` | fourchette par pharmacie, selon sa taille (petite, moyenne, grande) | [3, 4], [4, 6], [6, 8] |
 | `[vitrines]` | fourchette par pharmacie, selon sa taille | [1, 1], [1, 2], [2, 2] |
@@ -55,6 +58,7 @@ Docker : l'image copie `configuration.toml` au moment du `docker build`. Après 
 | `[execution]` | graine du hasard, nombre de processus | 42, 1 |
 
 * Une option de la ligne de commande (`--pharmacies`, `--produits`, `--processus`…) remplace la valeur du fichier.
+* `--assortiment N` donne N produits à toutes les pharmacies. Avec `--produits N`, l'ajouter si le catalogue devient plus petit que les fourchettes.
 * `--config autre_fichier.toml` lit un autre fichier, par exemple un fichier par taille de jeu.
 * Le fichier est lu par `tomllib` (bibliothèque standard de Python) : il ne contient que des valeurs, jamais de code.
 * Une clé inconnue, une faute de frappe ou une valeur hors bornes arrête le script avant toute écriture.
@@ -66,11 +70,11 @@ Le jeu obtenu est **exactement le même** qu'avec un seul processus (vérifié p
 Chaque pharmacie est écrite dans un dossier temporaire `_temporaire_…`, puis recopiée dans l'ordre et supprimée.
 
 ```bash
-# Jeu de référence de la V3 : 21 pharmacies
-python phase0_construction_donnees/construire_donnees.py --sortie data/brut_21 --processus 4
+# Jeu de référence de la V3
+python phase0_construction_donnees/construire_donnees.py --sortie data/brut_21 --pharmacies 20 --produits 2000 --assortiment 1500 --processus 4
 # Jeux de montée en charge de la V4
-python phase0_construction_donnees/construire_donnees.py --sortie data/brut_100 --pharmacies 100 --processus 4
-python phase0_construction_donnees/construire_donnees.py --sortie data/brut_300 --pharmacies 300 --processus 4
+python phase0_construction_donnees/construire_donnees.py --sortie data/brut_100 --pharmacies 100 --produits 2000 --assortiment 1500 --processus 4
+python phase0_construction_donnees/construire_donnees.py --sortie data/brut_300 --pharmacies 300 --produits 2000 --assortiment 1500 --processus 4
 ```
 
 Repères mesurés sur un PC Linux à 4 cœurs (2 ans, 1 500 produits par pharmacie) :
@@ -81,7 +85,8 @@ Repères mesurés sur un PC Linux à 4 cœurs (2 ans, 1 500 produits par pharmac
 | 100 (+ test) | ≈ 10 min (estimé) | ≈ 3,5 min (estimé) | ≈ 2,6 Go (estimé) |
 | 300 (+ test) | ≈ 30 min (estimé) | ≈ 10 min (estimé) | ≈ 8 Go (estimé) |
 
-Mémoire : environ 400 Mo par processus, quel que soit le nombre de pharmacies. Le nombre de processus est limité à 64.
+Mémoire : environ 400 Mo par processus avec 1 500 produits par pharmacie, mais jusqu'à 5 Go avec 50 000 produits (sur 2 ans).
+Choisir `--processus` selon la mémoire disponible. Le nombre de processus est limité à 61 (limite de Python sous Windows).
 
 ## Jusqu'à 2 000 pharmacies et 50 000 produits
 
@@ -96,11 +101,11 @@ python phase0_construction_donnees/construire_donnees.py --sortie data_2000/brut
 | Codes inventés par `--erreurs` | à partir de `PR70001` : jamais le code d'un vrai produit |
 | Codes EAN | fictifs, préfixe `29` réservé par GS1 à l'usage interne : aucun produit vendu en magasin ne les porte |
 | Catalogue | marque × type × variante (peau, goût, parfum, format…) × contenance : 50 000 produits tous différents |
-| Assortiment | environ 20 % de gros vendeurs dans chaque pharmacie : les ventes ne dépendent pas de la taille du catalogue |
+| Assortiment | tiré dans la fourchette de la taille de la pharmacie. Le nombre de gros vendeurs est calculé sur la plus petite fourchette : il est à peu près le même partout, une grande pharmacie a surtout plus de petits vendeurs |
 | Ruptures | chaque pharmacie reçoit un plafond de ruptures **en même temps**, tiré dans la fourchette `[ruptures]` de la configuration |
 | Tarifs | calculés pharmacie par pharmacie : la mémoire ne grandit pas avec le nombre de pharmacies |
 | Disque | le script estime la taille du jeu (≈ 28 octets par produit référencé et par jour) et refuse de commencer s'il manque de la place |
-| `--erreurs` et `controler_coherence.py` | limités à 300 pharmacies : ils chargent des mois entiers en mémoire |
+| `--erreurs` et `controler_coherence.py` | limités à 300 pharmacies et à 450 000 produits référencés au total (300 × 1 500) : avec les fourchettes par défaut, environ 30 pharmacies. Ils chargent des mois entiers en mémoire |
 
 Taille estimée sur 2 ans avec 1 500 produits par pharmacie : environ 60 Go pour 2 000 pharmacies.
 Essai mesuré : 12 pharmacies, catalogue de 50 000 produits, 4 processus : 38 s, jeu cohérent.

@@ -7,8 +7,20 @@
 [volume]
 nombre_pharmacies = 2000                 # hors pharmacies test, 2000 au plus
 nombre_produits_catalogue = 50000       # 50000 au plus
-nombre_produits_par_pharmacie = 1500   # assortiment de chaque pharmacie
 avec_pharmacie_test = true             # PH0000 (fixe) et PH9999 (variations connues), sans hasard
+
+[nombre_produits_par_pharmacie]
+# Nombre de produits référencés par une pharmacie (son assortiment), selon sa taille.
+# Chaque pharmacie reçoit un nombre tiré dans sa fourchette. Maximum : nombre_produits_catalogue.
+petite = [2000, 8000]
+moyenne = [8000, 20000]
+grande = [20000, 50000]
+
+[ventes_grandes_pharmacies]
+# Plafond des ventes d'une grande pharmacie : environ unites_par_semaine pour nombre_produits référencés.
+# Il suit l'assortiment : avec 2 fois plus de produits, il est 2 fois plus haut.
+unites_par_semaine = 15000
+nombre_produits = 29000
 
 [historique]
 date_fin = 2026-11-30                  # dernier jour des données
